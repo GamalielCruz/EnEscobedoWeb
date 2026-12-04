@@ -36,6 +36,13 @@ export type MapboxMapMarker = {
   rotation?: number;
   anchor?: "center" | "bottom" | "top" | "left" | "right";
   zIndex?: number;
+  /**
+   * Si se indica, el HTML se escala con el zoom para conservar un tamaño
+   * geográfico (en metros) en lugar de un tamaño fijo en píxeles.
+   */
+  zoomMeters?: number;
+  /** Tamaño base del HTML en px (para convertir metros a escala). */
+  baseSizePx?: number;
   onClick?: () => void;
   onDragEnd?: (point: MapboxPoint) => void;
 };
@@ -91,6 +98,12 @@ export type MapboxMapProps = {
   fitPadding?: number;
   fitMaxZoom?: number;
   onClick?: (point: MapboxPoint) => void;
+  /**
+   * Si la cámara debe seguir los cambios de `center`/`zoom` con `jumpTo`.
+   * Desactívalo cuando el consumidor mueve el pin (arrastrar, tocar el mapa)
+   * y no quiere que la cámara se recentre en cada actualización de estado.
+   */
+  followCenter?: boolean;
   /** Paneo o zoom iniciado por el usuario (no por la cámara del código). */
   onUserInteraction?: () => void;
   onLoad?: (map: MapboxMapInstance) => void;
@@ -102,7 +115,6 @@ export type MapboxMapProps = {
 const EMPTY_MARKERS: MapboxMapMarker[] = [];
 const EMPTY_LINES: MapboxMapLine[] = [];
 const EMPTY_POLYGONS: MapboxMapPolygon[] = [];
-
 function defaultMarkerHtml(marker: MapboxMapMarker): string {
   const color = marker.color ?? "#EB1902";
   const size = marker.size ?? 9;
@@ -209,6 +221,7 @@ export const MapboxMap = forwardRef<MapboxMapHandle, MapboxMapProps>(
       fitPoints,
       fitPadding = 48,
       fitMaxZoom = 16,
+      followCenter = true,
       onClick,
       onUserInteraction,
       onLoad,
@@ -531,6 +544,38 @@ export const MapboxMap = forwardRef<MapboxMapHandle, MapboxMapProps>(
       seen.forEach((id) => layerIdsRef.current.add(id));
     }, [ready, polygons]);
 
+    // ── Marcadores con tamaño geográfico (nubes de demanda) ──
+    // El marcador vive en píxeles; para que conserve su extensión en metros se
+    // recalcula su escala interna en cada cambio de zoom.
+    useEffect(() => {
+      const map = mapRef.current;
+      if (!map || !ready) return;
+
+      const apply = () => {
+        // Resolución del mapa (m/px) en la latitud actual.
+        const metersPerPixel =
+          (156543.03392 * Math.cos((map.getCenter().lat * Math.PI) / 180)) /
+          Math.pow(2, map.getZoom());
+        for (const spec of markers) {
+          if (!spec.zoomMeters) continue;
+          const element = markerRefs.current.get(spec.id)?.marker.getElement();
+          if (!element) continue;
+          const targetPx = spec.zoomMeters / metersPerPixel;
+          const basePx = spec.baseSizePx ?? 240;
+          const scale = Math.min(3.2, Math.max(0.12, targetPx / basePx));
+          element.style.setProperty("--mm-zoom-scale", scale.toFixed(3));
+        }
+      };
+
+      apply();
+      map.on("zoom", apply);
+      map.on("move", apply);
+      return () => {
+        map.off("zoom", apply);
+        map.off("move", apply);
+      };
+    }, [ready, markers]);
+
     // ── Centro/zoom controlados por props ──
     // Las props solo se aplican al crear el mapa; cuando el flujo mueve la
     // cámara por estado (panMap, elegir punto) hay que seguirla aquí.
@@ -538,8 +583,9 @@ export const MapboxMap = forwardRef<MapboxMapHandle, MapboxMapProps>(
       const map = mapRef.current;
       if (!map || !ready) return;
       if (fitPoints && fitPoints.length > 0) return;
+      if (!followCenter) return;
       map.jumpTo({ center: [center.lng, center.lat], zoom });
-    }, [ready, center.lat, center.lng, zoom, fitPoints]);
+    }, [ready, center.lat, center.lng, zoom, fitPoints, followCenter]);
 
     // ── Encuadre automático (ruta completa, tiendas, zonas) ──
     useEffect(() => {

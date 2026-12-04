@@ -28,6 +28,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   Briefcase,
+  Building2,
   CheckCircle2,
   Home,
   Loader2,
@@ -43,7 +44,7 @@ import {
   mapboxResultToCustomerAddress,
   reverseGeocodeCustomerAddress,
 } from "@/lib/address-utils";
-import { mapboxForwardGeocode } from "@/lib/mapbox";
+import { MAPBOX_STYLE_STREETS, mapboxForwardGeocode } from "@/lib/mapbox";
 import {
   MapboxMap,
   type MapboxMapHandle,
@@ -76,6 +77,8 @@ export function AddressForm({
   onSave,
   busy,
   submitLabel,
+  title,
+  fixedConfirm = false,
 }: {
   /** Dirección existente en modo edición (null en modo crear). */
   initial?: CustomerAddress | null;
@@ -83,6 +86,10 @@ export function AddressForm({
   onSave: (address: CustomerAddress) => void;
   busy?: boolean;
   submitLabel?: string;
+  /** Encabezado del primer paso (cambia según el contexto de uso). */
+  title?: string;
+  /** Checkout: el botón "Confirmar ubicación" va suspendido al pie. */
+  fixedConfirm?: boolean;
 }) {
   // ── Estado del flujo ────────────────────────────────────────────────
   // En edición se abre directo en el mapa con la ubicación actual (si tiene
@@ -106,6 +113,10 @@ export function AddressForm({
   // Indica si el punto actual ya resolvió su dirección (evita geocodificar
   // dos veces el mismo punto al crearse el mapa).
   const resolvedOnceRef = useRef(false);
+  // Token de la última geocodificación inversa disparada al mover el pin:
+  // si llega una respuesta vieja (drag rápido) se descarta para que el pin
+  // no "regrese" a una posición anterior.
+  const reverseTokenRef = useRef(0);
 
   useEffect(() => {
     mounted.current = true;
@@ -113,6 +124,7 @@ export function AddressForm({
       mounted.current = false;
     };
   }, []);
+
 
   const hasCoords = draft?.latitude != null && draft?.longitude != null;
 
@@ -136,8 +148,9 @@ export function AddressForm({
         longitude: lng,
       }));
 
+      const token = ++reverseTokenRef.current;
       reverseGeocodeCustomerAddress(lat, lng).then((resolved) => {
-        if (!mounted.current) return;
+        if (!mounted.current || token !== reverseTokenRef.current) return;
         if (resolved) {
           resolvedOnceRef.current = true;
           setDraft((prev) => (prev ? { ...prev, ...resolved, latitude: lat, longitude: lng } : null));
@@ -239,13 +252,17 @@ export function AddressForm({
   // lenta) se reintenta la geocodificación inversa del punto actual.
   useEffect(() => {
     if (step !== "map" || !hasCoords || resolvedOnceRef.current) return;
-    reverseGeocodeCustomerAddress(
-      draft!.latitude as number,
-      draft!.longitude as number
-    ).then((resolved) => {
+    const lat = draft!.latitude as number;
+    const lng = draft!.longitude as number;
+    reverseGeocodeCustomerAddress(lat, lng).then((resolved) => {
       if (!mounted.current || !resolved) return;
       resolvedOnceRef.current = true;
-      setDraft((prev) => (prev ? { ...prev, ...resolved } : null));
+      // Solo aplica si el pin sigue en el mismo punto que se geocodificó.
+      setDraft((prev) =>
+        prev && prev.latitude === lat && prev.longitude === lng
+          ? { ...prev, ...resolved, latitude: lat, longitude: lng }
+          : prev
+      );
       setAddressStatus("resolved");
       skipPrediction.current = true;
       setSearchText(resolved.formattedAddress || "");
@@ -266,6 +283,10 @@ export function AddressForm({
         setLocating(false);
         setStep("map");
         movePin(coords.latitude, coords.longitude);
+        mapRef.current?.map?.jumpTo({
+          center: [coords.longitude, coords.latitude],
+          zoom: 17,
+        });
       },
       () => {
         if (!mounted.current) return;
@@ -304,31 +325,43 @@ export function AddressForm({
     }
   }, []);
 
+  const persist = useCallback(
+    (rawLabel: string) => {
+      const finalLabel = rawLabel.trim().slice(0, 60);
+      if (!draft || !finalLabel || busy) return;
+      const formattedAddress =
+        draft.formattedAddress ||
+        [draft.street, draft.city, draft.state].filter(Boolean).join(", ") ||
+        "Dirección";
+      onSave({
+        id: draft.id || initial?.id || "",
+        label: finalLabel,
+        formattedAddress,
+        street: draft.street || formattedAddress,
+        city: draft.city || "",
+        state: draft.state || "",
+        postalCode: draft.postalCode || "",
+        country: draft.country || "México",
+        latitude: draft.latitude,
+        longitude: draft.longitude,
+        placeName: draft.placeName,
+      });
+    },
+    [draft, initial?.id, busy, onSave]
+  );
+
   const confirmLocation = useCallback(() => {
     if (!draft) return;
+    // Checkout: sin formulario de etiqueta. Se guarda directo en la libreta
+    // usando el nombre que el cliente acaba de confirmar (lugar o dirección).
+    if (fixedConfirm && !initial) {
+      persist(draft.placeName || draft.street || draft.formattedAddress || "Domicilio");
+      return;
+    }
     setStep("label");
-  }, [draft]);
+  }, [draft, initial, fixedConfirm, persist]);
 
-  const save = () => {
-    const finalLabel = label.trim();
-    if (!draft || !finalLabel || busy) return;
-    const formattedAddress =
-      draft.formattedAddress ||
-      [draft.street, draft.city, draft.state].filter(Boolean).join(", ") ||
-      "Dirección";
-    onSave({
-      id: draft.id || initial?.id || "",
-      label: finalLabel,
-      formattedAddress,
-      street: draft.street || formattedAddress,
-      city: draft.city || "",
-      state: draft.state || "",
-      postalCode: draft.postalCode || "",
-      country: draft.country || "México",
-      latitude: draft.latitude,
-      longitude: draft.longitude,
-    });
-  };
+  const save = () => persist(label);
 
   const displayAddress = draft?.formattedAddress || draft?.street || "";
   const cityLine = [draft?.city, draft?.state].filter(Boolean).join(", ");
@@ -340,7 +373,9 @@ export function AddressForm({
   if (step === "start") {
     return (
       <div className="space-y-3">
-        <p className="text-sm font-bold text-gray-900">¿Dónde quieres guardar esta dirección?</p>
+        <p className="text-sm font-bold text-gray-900">
+          {title ?? "¿Dónde quieres guardar esta dirección?"}
+        </p>
 
         <button
           type="button"
@@ -351,10 +386,7 @@ export function AddressForm({
           <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-rose-50 text-[#eb1901]">
             {locating ? <Loader2 className="h-5 w-5 animate-spin" /> : <Navigation className="h-5 w-5" />}
           </span>
-          <span className="min-w-0 flex-1">
-            <span className="block text-sm font-bold text-gray-900">Usar mi ubicación</span>
-            <span className="block text-xs text-gray-500">Obtén automáticamente tu ubicación actual.</span>
-          </span>
+          <span className="min-w-0 flex-1 text-sm font-bold text-gray-900">Usar mi ubicación</span>
         </button>
 
         <button
@@ -365,10 +397,7 @@ export function AddressForm({
           <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gray-100 text-gray-700">
             <Search className="h-5 w-5" />
           </span>
-          <span className="min-w-0 flex-1">
-            <span className="block text-sm font-bold text-gray-900">Buscar una dirección</span>
-            <span className="block text-xs text-gray-500">Busca calle, colonia, lugar o negocio.</span>
-          </span>
+          <span className="min-w-0 flex-1 text-sm font-bold text-gray-900">Buscar una dirección</span>
         </button>
 
         <button
@@ -379,35 +408,13 @@ export function AddressForm({
           <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gray-100 text-gray-700">
             <MapPin className="h-5 w-5" />
           </span>
-          <span className="min-w-0 flex-1">
-            <span className="block text-sm font-bold text-gray-900">Elegir en el mapa</span>
-            <span className="block text-xs text-gray-500">Permite mover el mapa y colocar el pin manualmente.</span>
-          </span>
+          <span className="min-w-0 flex-1 text-sm font-bold text-gray-900">Elegir en el mapa</span>
         </button>
 
         {locationError && (
-          <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-center">
-            <p className="text-sm font-bold text-gray-900">No pudimos acceder a tu ubicación</p>
-            <p className="mt-1 text-xs text-gray-600">
-              Puedes buscar una dirección o elegirla directamente en el mapa.
-            </p>
-            <div className="mt-3 flex gap-2">
-              <button
-                type="button"
-                onClick={() => openMap("search")}
-                className="flex-1 rounded-full border border-gray-300 bg-white px-3 py-2 text-xs font-semibold text-gray-700 transition hover:border-[#eb1901] hover:text-[#eb1901]"
-              >
-                Buscar dirección
-              </button>
-              <button
-                type="button"
-                onClick={() => openMap("map")}
-                className="flex-1 rounded-full bg-[#eb1901] px-3 py-2 text-xs font-semibold text-white transition hover:bg-[#c91602]"
-              >
-                Elegir en el mapa
-              </button>
-            </div>
-          </div>
+          <p className="border-l-2 border-[#EB1902] pl-3 text-xs font-semibold leading-relaxed text-[#09193B]">
+            No pudimos acceder a tu ubicación. Elígela con cualquiera de las opciones de arriba.
+          </p>
         )}
       </div>
     );
@@ -431,27 +438,19 @@ export function AddressForm({
   if (step === "map") {
     return (
       <div className="space-y-3">
-        <div className="flex items-center gap-2">
-          {!initial && (
-            <button
-              type="button"
-              onClick={() => setStep("start")}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gray-100 text-gray-700 transition hover:bg-gray-200"
-              aria-label="Volver"
-            >
-              <ArrowLeft className="h-4 w-4" />
-            </button>
-          )}
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-bold text-gray-900">
-              {initial ? `Editar ${initial.label || "dirección"}` : "Confirma tu ubicación"}
-            </p>
-            <p className="text-xs text-gray-500">Mueve el pin o toca el mapa para ajustar el punto exacto.</p>
-          </div>
-        </div>
-
-        {/* Búsqueda */}
-        <form onSubmit={submitSearch} className="relative">
+        {/* Volver + búsqueda + usar mi ubicación */}
+        <div className="flex items-stretch gap-2">
+        {!initial && (
+          <button
+            type="button"
+            onClick={() => setStep("start")}
+            aria-label="Volver"
+            className="flex w-[42px] shrink-0 items-center justify-center rounded-lg border border-gray-300 bg-white text-gray-700 transition hover:bg-gray-50"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+        )}
+        <form onSubmit={submitSearch} className="relative min-w-0 flex-1">
           <MapPin className="pointer-events-none absolute left-3 top-1/2 z-10 h-4 w-4 -translate-y-1/2 text-gray-400" />
           <input
             ref={searchInputRef}
@@ -489,23 +488,20 @@ export function AddressForm({
           type="button"
           onClick={requestLocation}
           disabled={locating}
-          className="flex w-full items-center justify-center gap-2 rounded-full border border-[#eb1901]/40 bg-white px-4 py-2.5 text-xs font-semibold text-[#eb1901] transition hover:bg-rose-50"
+          aria-label="Usar mi ubicación"
+          title="Usar mi ubicación"
+          className="flex w-[42px] shrink-0 items-center justify-center rounded-lg border border-gray-300 bg-white text-[#eb1901] transition hover:border-[#eb1901] hover:bg-rose-50 disabled:opacity-60"
         >
-          {locating ? (
-            <>
-              <Loader2 className="h-4 w-4 animate-spin" /> Detectando ubicación…
-            </>
-          ) : (
-            <>
-              <Navigation className="h-4 w-4" /> Usar mi ubicación
-            </>
-          )}
+          {locating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Navigation className="h-4 w-4" />}
         </button>
+        </div>
 
         {/* Mapa */}
         <div className="overflow-hidden rounded-2xl border border-gray-200 bg-gray-100">
           <MapboxMap
             ref={mapRef}
+            styleUrl={MAPBOX_STYLE_STREETS}
+            followCenter={false}
             className="h-64 w-full sm:h-72"
             center={
               hasCoords
@@ -514,30 +510,31 @@ export function AddressForm({
             }
             zoom={hasCoords ? 17 : 13}
             markers={pinMarkers}
-            onClick={(next) => movePin(next.lat, next.lng)}
+            onClick={(next) => {
+              const firstPoint = !hasCoords;
+              movePin(next.lat, next.lng);
+              // Solo el primer punto acerca el mapa; después la cámara no se
+              // mueve al tocar/arrastrar para que el pin quede donde se soltó.
+              if (firstPoint) {
+                mapRef.current?.map?.jumpTo({ center: [next.lng, next.lat], zoom: 17 });
+              }
+            }}
           />
         </div>
 
-        {/* Dirección encontrada + confirmación */}
-        <div className="rounded-xl border border-gray-200 bg-white p-4">
-          <p className="text-xs font-bold uppercase tracking-wide text-gray-500">Confirma tu ubicación</p>
+        {/* Confirmación: el mapa y el buscador ya muestran la dirección, así que
+            aquí solo se destaca el lugar detectado (si lo hay) y se confirma. */}
+        <div className="space-y-3 rounded-xl border border-gray-200 bg-white p-4">
           {addressStatus === "resolving" ? (
-            <p className="mt-2 flex items-center gap-2 text-sm text-gray-600">
+            <p className="flex items-center gap-2 text-sm text-gray-600">
               <Loader2 className="h-4 w-4 animate-spin text-[#eb1901]" /> Obteniendo dirección…
             </p>
-          ) : displayAddress ? (
-            <>
-              <p className="mt-1 text-sm font-bold text-gray-900">{displayAddress}</p>
-              {cityLine && <p className="text-xs text-gray-500">{cityLine}</p>}
-              {hasCoords && (
-                <p className="mt-0.5 text-[11px] text-gray-400">
-                  {Number(draft!.latitude).toFixed(5)}, {Number(draft!.longitude).toFixed(5)}
-                </p>
-              )}
-            </>
-          ) : (
-            <p className="mt-2 text-sm text-gray-600">Toca el mapa o arrastra el pin para colocar tu ubicación.</p>
-          )}
+          ) : hasCoords && draft?.placeName ? (
+            <p className="flex items-center gap-1.5 text-sm font-black text-gray-900">
+              <Building2 className="h-4 w-4 shrink-0 text-[#eb1901]" />
+              <span className="truncate">{draft.placeName}</span>
+            </p>
+          ) : null}
 
           {addressStatus === "failed" && (
             <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
@@ -550,15 +547,33 @@ export function AddressForm({
             </p>
           )}
 
-          <button
-            type="button"
-            onClick={confirmLocation}
-            disabled={!canConfirm || busy}
-            className="mt-3 box-border w-full rounded-full bg-[#eb1901] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#c91602] disabled:bg-gray-300"
-          >
-            Confirmar ubicación
-          </button>
+          {!fixedConfirm && (
+            <button
+              type="button"
+              onClick={confirmLocation}
+              disabled={!canConfirm || busy}
+              className="box-border w-full rounded-full bg-[#eb1901] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#c91602] disabled:bg-gray-300"
+            >
+              Confirmar ubicación
+            </button>
+          )}
         </div>
+
+        {/* Checkout: CTA suspendido al pie, igual que en el paso 1. */}
+        {fixedConfirm && (
+          <div className="fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+0.75rem)] z-40 border-t-2 border-gray-200 bg-white px-4 pb-3 pt-3 lg:static lg:mt-3 lg:border-0 lg:bg-transparent lg:p-0">
+            <div className="mx-auto max-w-3xl">
+              <button
+                type="button"
+                onClick={confirmLocation}
+                disabled={!canConfirm || busy}
+                className="w-full bg-[#EB1902] px-4 py-4 font-black uppercase tracking-wide text-white transition-colors hover:bg-[#c11300] disabled:cursor-not-allowed disabled:bg-gray-200 disabled:text-gray-500"
+              >
+                Confirmar ubicación
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -572,7 +587,15 @@ export function AddressForm({
         <div className="flex items-start gap-2 rounded-xl border border-rose-100 bg-rose-50/50 p-3">
           <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#70E000]" />
           <div className="min-w-0">
-            <p className="text-xs font-bold text-gray-900">{displayAddress}</p>
+            {draft?.placeName && (
+              <p className="flex items-center gap-1.5 text-sm font-black text-gray-900">
+                <Building2 className="h-4 w-4 shrink-0 text-[#eb1901]" />
+                <span className="truncate">{draft.placeName}</span>
+              </p>
+            )}
+            <p className={draft?.placeName ? "text-xs text-gray-600" : "text-xs font-bold text-gray-900"}>
+              {displayAddress}
+            </p>
             {cityLine && <p className="text-xs text-gray-500">{cityLine}</p>}
             {hasCoords && (
               <p className="mt-0.5 text-[11px] text-gray-400">

@@ -20,6 +20,8 @@ export function AddressSelector({
   onSelect,
   title,
   submitting,
+  showAdd = true,
+  hideWhenEmpty = false,
 }: {
   userId: string;
   /** Se invoca al elegir una dirección guardada o recién creada. */
@@ -27,6 +29,11 @@ export function AddressSelector({
   title?: string;
   /** Muestra "Usar esta dirección" en vez de "Guardar dirección". */
   submitting?: boolean;
+  /** Permite ocultar "Agregar dirección" cuando el paso ya tiene su propio
+   *  formulario (p. ej. el checkout con detectar ubicación + dirección manual). */
+  showAdd?: boolean;
+  /** No renderiza nada mientras el usuario no tenga direcciones guardadas. */
+  hideWhenEmpty?: boolean;
 }) {
   const { addresses, active, loading, error, choose, save, load } = useUserAddresses(userId);
   const [adding, setAdding] = useState(false);
@@ -46,6 +53,8 @@ export function AddressSelector({
     await choose(address);
     onSelect(address);
   };
+
+  if (hideWhenEmpty && !loading && addresses.length === 0 && !adding) return null;
 
   return (
     <div className="space-y-3">
@@ -89,7 +98,7 @@ export function AddressSelector({
         </p>
       )}
 
-      {adding ? (
+      {!showAdd ? null : adding ? (
         <div className="space-y-2">
           <AddressForm onSave={(address) => void handleSave(address)} busy={savingNew} />
           <button

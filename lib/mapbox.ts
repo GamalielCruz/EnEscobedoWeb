@@ -19,6 +19,9 @@ export const MAPBOX_ACCESS_TOKEN =
 // `light-v11`: fondo blanco/gris neutro y POIs mínimos, coherente con la UI
 // clara de la app (en vez del beige de streets-v12).
 export const MAPBOX_STYLE_LIGHT = "mapbox://styles/mapbox/light-v11";
+/** `streets-v12`: calles, negocios, escuelas, iglesias y POIs etiquetados.
+ *  Se usa donde el cliente necesita reconocer el entorno (elegir dirección). */
+export const MAPBOX_STYLE_STREETS = "mapbox://styles/mapbox/streets-v12";
 export const MAPBOX_STYLE_NAVIGATION = "mapbox://styles/mapbox/navigation-day-v1";
 export const MAPBOX_STYLE_DARK = "mapbox://styles/mapbox/dark-v11";
 
@@ -64,6 +67,19 @@ type MapboxV6Feature = {
 };
 
 const GEOCODE_BASE = "https://api.mapbox.com/search/geocode/v6";
+const SEARCHBOX_BASE = "https://api.mapbox.com/search/searchbox/v1";
+
+/** Distancia en metros entre dos coordenadas (haversine). */
+function distanceMeters(a: MapboxPoint, b: MapboxPoint): number {
+  const R = 6371000;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
 
 function timeoutSignal(ms: number): AbortSignal | undefined {
   if (typeof AbortSignal === "undefined") return undefined;
@@ -201,6 +217,85 @@ export async function mapboxReverseGeocode(
     if (!parsed) return null;
     // La geometría pedida manda sobre la del resultado (punto exacto tocado).
     return { ...parsed, latitude: lat, longitude: lng };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Nombre del negocio/lugar (POI) más cercano a un punto, si está a menos de
+ * `maxDistanceMeters`. La Geocoding API v6 ya no devuelve POIs, así que se
+ * consulta la Search Box API (parámetro `types=poi`). Nunca lanza: devuelve
+ * null si no hay POI cercano, si el token no tiene acceso o si falla.
+ */
+export async function mapboxReversePlaceName(
+  lat: number,
+  lng: number,
+  options: { language?: string; maxDistanceMeters?: number } = {}
+): Promise<string | null> {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+
+  const url = new URL(`${SEARCHBOX_BASE}/reverse`);
+  url.searchParams.set("longitude", String(lng));
+  url.searchParams.set("latitude", String(lat));
+  url.searchParams.set("access_token", MAPBOX_PUBLIC_TOKEN);
+  url.searchParams.set("language", options.language ?? "es");
+  url.searchParams.set("types", "poi");
+  // La respuesta puede incluir la dirección antes que los POIs, así que se
+  // piden varios y se elige el POI más cercano.
+  url.searchParams.set("limit", "10");
+
+  try {
+    const response = await fetch(url.toString(), { signal: timeoutSignal(6000) });
+    if (!response.ok) return null;
+    const data = (await response.json()) as {
+      features?: Array<{
+        geometry?: { coordinates?: number[] };
+        properties?: {
+          name?: string;
+          name_preferred?: string;
+          feature_type?: string;
+          poi_category?: string[];
+        };
+      }>;
+    };
+    const maxDistance = options.maxDistanceMeters ?? 30;
+    // Dependencias, fábricas y oficinas tienen prioridad sobre comercios
+    // cuando ambos están dentro del radio (evita que una tienda pequeña tape
+    // el nombre de la institución donde cae el pin). Entre los prioritarios
+    // sigue ganando el más cercano.
+    const priorityPois = [
+      "gobierno",
+      "government",
+      "fábrica",
+      "fabrica",
+      "factory",
+      "oficina",
+      "office",
+    ];
+    let best: { name: string; distance: number; priority: boolean } | null = null;
+    for (const feature of data.features ?? []) {
+      if (feature.properties?.feature_type !== "poi") continue;
+      const name = (feature.properties.name_preferred || feature.properties.name || "").trim();
+      if (!name) continue;
+      const poiLng = finiteNumber(feature.geometry?.coordinates?.[0]);
+      const poiLat = finiteNumber(feature.geometry?.coordinates?.[1]);
+      const distance =
+        poiLat !== null && poiLng !== null
+          ? distanceMeters({ lat, lng }, { lat: poiLat, lng: poiLng })
+          : Infinity;
+      if (distance > maxDistance) continue;
+      const categories = (feature.properties.poi_category ?? []).map((c) => c.toLowerCase());
+      const priority = priorityPois.some((term) => categories.some((c) => c.includes(term)));
+      if (
+        !best ||
+        (priority && !best.priority) ||
+        (priority === best.priority && distance < best.distance)
+      ) {
+        best = { name, distance, priority };
+      }
+    }
+    return best ? best.name.slice(0, 80) : null;
   } catch {
     return null;
   }

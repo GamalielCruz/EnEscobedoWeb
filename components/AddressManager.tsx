@@ -12,21 +12,38 @@ import { Loader2, MapPin, Pencil, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { AddressForm } from "./AddressForm";
 
-export function AddressManager({ userId }: { userId: string }) {
+export function AddressManager({
+  userId,
+  onSelect,
+  autoOpenForm = false,
+}: {
+  userId: string;
+  /** Se llama después de marcar una dirección como actual (checkout). */
+  onSelect?: (address: CustomerAddress) => void;
+  /** Checkout: abre el formulario de alta y sugiere la zona aproximada. */
+  autoOpenForm?: boolean;
+}) {
   const { addresses, active, loading, error, choose, save, remove, activate } = useUserAddresses(userId);
-  const [editing, setEditing] = useState<CustomerAddress | null | "new">(null);
+  const [editing, setEditing] = useState<CustomerAddress | null | "new">(
+    autoOpenForm ? "new" : null
+  );
   const [busy, setBusy] = useState(false);
 
   const handleSave = async (address: CustomerAddress) => {
     setBusy(true);
     const saved = await save(address);
     setBusy(false);
-    if (saved) setEditing(null);
+    if (!saved) return;
+    setEditing(null);
+    // Checkout: la dirección recién confirmada se usa de inmediato, sin
+    // obligar a buscarla otra vez en la libreta.
+    if (autoOpenForm) onSelect?.(saved);
   };
 
   const handleChoose = async (address: CustomerAddress) => {
     await choose(address);
     setEditing(null);
+    onSelect?.(address);
   };
 
   const handleRemove = async (address: CustomerAddress) => {
@@ -79,20 +96,32 @@ export function AddressManager({ userId }: { userId: string }) {
         </p>
       )}
 
-      <button
-        type="button"
-        onClick={() => setEditing(editing === "new" ? null : "new")}
-        className="flex w-full items-center gap-3 rounded-xl border border-dashed border-gray-300 p-3 text-sm font-semibold transition hover:border-[#eb1901] hover:bg-rose-50"
-      >
-        <Plus className="h-5 w-5 text-[#eb1901]" />
-        {editing === "new" ? "Cancelar" : "Agregar dirección"}
-      </button>
+      {!autoOpenForm && (
+        <button
+          type="button"
+          onClick={() => setEditing(editing === "new" ? null : "new")}
+          className="flex w-full items-center gap-3 rounded-xl border border-dashed border-gray-300 p-3 text-sm font-semibold transition hover:border-[#eb1901] hover:bg-rose-50"
+        >
+          <Plus className="h-5 w-5 text-[#eb1901]" />
+          {editing === "new" ? "Cancelar" : "Agregar dirección"}
+        </button>
+      )}
 
       {editing === "new" && (
-        <AddressForm onSave={(address) => void handleSave(address)} busy={busy} />
+        <AddressForm
+          onSave={(address) => void handleSave(address)}
+          busy={busy}
+          title={autoOpenForm ? "¿A dónde te lo entregamos?" : undefined}
+          fixedConfirm={autoOpenForm}
+        />
       )}
       {editing && editing !== "new" && (
-        <AddressForm initial={editing} onSave={(address) => void handleSave(address)} busy={busy} />
+        <AddressForm
+          initial={editing}
+          onSave={(address) => void handleSave(address)}
+          busy={busy}
+          fixedConfirm={autoOpenForm}
+        />
       )}
 
       {loading && addresses.length === 0 ? (

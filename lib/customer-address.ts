@@ -9,6 +9,8 @@ export type CustomerAddress = {
   country: string;
   latitude?: number;
   longitude?: number;
+  /** Nombre del negocio/lugar donde cae el pin (p. ej. "OXXO"), si aplica. */
+  placeName?: string;
 };
 
 export const ACTIVE_ADDRESS_KEY = "activeCustomerAddress";
@@ -48,6 +50,7 @@ export function normalizeCustomerAddress(value: unknown): CustomerAddress | null
     country: text(input.country, 60) || "México",
     latitude: coordinate(input.latitude, -90, 90),
     longitude: coordinate(input.longitude, -180, 180),
+    placeName: text(input.placeName, 80) || undefined,
   };
 }
 

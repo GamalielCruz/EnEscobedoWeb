@@ -1,16 +1,12 @@
 "use client";
 
-import { useState, useCallback, useEffect } from "react";
-import { MapboxMap } from "./map/MapboxMap";
-import { mapboxForwardGeocode, mapboxReverseGeocode } from "@/lib/mapbox";
-import { MapPin, Navigation, Loader2, CheckCircle, Store, AlertCircle, ChevronRight, Clock } from "lucide-react";
+import { useState, useCallback } from "react";
+import { mapboxForwardGeocode } from "@/lib/mapbox";
+import { MapPin, Loader2, CheckCircle, Store, AlertCircle, Clock } from "lucide-react";
 import { CustomerAddressWithCoords } from "@/lib/clickCollect";
 import { calculateDistance } from "@/lib/clickCollect";
-import {
-  CustomerAddress as StoredAddress,
-  customerAddressStorageKey,
-} from "@/lib/customer-address";
-import { useUserAddresses } from "@/hooks/useUserAddresses";
+import { CustomerAddress as StoredAddress } from "@/lib/customer-address";
+import { AddressManager } from "./AddressManager";
 
 interface ModernDeliveryFlowProps {
   userId: string;
@@ -23,7 +19,7 @@ interface ModernDeliveryFlowProps {
   filterStoreId?: string;
 }
 
-type FlowStep = 'address' | 'validating' | 'map-confirm' | 'finding-stores' | 'store-selection' | 'complete';
+type FlowStep = 'address' | 'validating' | 'finding-stores' | 'store-selection' | 'complete';
 
 type DeliveryQuote = {
   allowed: boolean;
@@ -41,18 +37,13 @@ type DeliveryQuote = {
 export default function ModernDeliveryFlow({ userId, onComplete, filterStoreId }: ModernDeliveryFlowProps) {
   // Estados del flujo
   const [currentStep, setCurrentStep] = useState<FlowStep>('address');
-  const [addressInput, setAddressInput] = useState("");
   const [customerAddress, setCustomerAddress] = useState<CustomerAddressWithCoords | null>(null);
   const [nearbyStores, setNearbyStores] = useState<any[]>([]);
   const [selectedStore, setSelectedStore] = useState<any | null>(null);
-  const [isLoadingLocation, setIsLoadingLocation] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Mapbox GL se carga solo (hooks/useMapbox): no hay script externo que
   // esperar, así que el formulario de direcciones nunca queda deshabilitado.
-  const isGoogleMapsLoaded = true;
   const [deliveryQuote, setDeliveryQuote] = useState<DeliveryQuote | null>(null);
-  // Direcciones guardadas del usuario (libreta compartida, Clerk privateMetadata).
-  const { addresses: savedAddresses } = useUserAddresses(userId, { silent: true });
 
   // Mapa declarativo: la posición del marcador vive en customerAddress
   // (mismo estado que se envía al servidor).
@@ -78,79 +69,6 @@ export default function ModernDeliveryFlow({ userId, onComplete, filterStoreId }
     },
     []
   );
-
-  const reverseGeocodeCoordinates = useCallback(
-    async (latitude: number, longitude: number): Promise<CustomerAddressWithCoords | null> => {
-      const result = await mapboxReverseGeocode(latitude, longitude, { language: 'es' });
-      return {
-        street: result?.street || result?.fullAddress || `${latitude}, ${longitude}`,
-        city: result?.city || '',
-        state: result?.state || '',
-        country: result?.country || 'México',
-        postalCode: result?.postalCode || '',
-        latitude,
-        longitude,
-      };
-    },
-    []
-  );
-
-  useEffect(() => {
-    if (
-      currentStep !== 'map-confirm' ||
-      !customerAddress?.latitude ||
-      !customerAddress?.longitude
-    ) {
-      return;
-    }
-
-    let cancelled = false;
-
-    const syncAddressFromCoordinates = async () => {
-      const updatedAddress = await reverseGeocodeCoordinates(
-        customerAddress.latitude!,
-        customerAddress.longitude!
-      );
-
-      if (!updatedAddress || cancelled) {
-        return;
-      }
-
-      const currentLabel = [
-        customerAddress.street,
-        customerAddress.city,
-        customerAddress.state,
-        customerAddress.postalCode,
-      ]
-        .filter(Boolean)
-        .join(', ');
-
-      const updatedLabel = [
-        updatedAddress.street,
-        updatedAddress.city,
-        updatedAddress.state,
-        updatedAddress.postalCode,
-      ]
-        .filter(Boolean)
-        .join(', ');
-
-      if (currentLabel !== updatedLabel) {
-        setCustomerAddress(updatedAddress);
-        setAddressInput(updatedLabel);
-      }
-    };
-
-    void syncAddressFromCoordinates();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    currentStep,
-    customerAddress?.latitude,
-    customerAddress?.longitude,
-    reverseGeocodeCoordinates,
-  ]);
 
   // Buscar tiendas cercanas
   const findNearbyStores = useCallback(async (address: CustomerAddressWithCoords) => {
@@ -207,86 +125,47 @@ export default function ModernDeliveryFlow({ userId, onComplete, filterStoreId }
     }
   }, [filterStoreId]);
 
-  // Manejar detección de ubicación
-  const handleDetectLocation = useCallback(async () => {
-    if (!navigator.geolocation) {
-      setError("Tu navegador no soporta geolocalización");
-      return;
-    }
+  // Zona + tiendas para la dirección ya confirmada en la libreta. El pin se
+  // confirmó una sola vez en AddressForm, así que no hay segunda pantalla de
+  // mapa: pasamos directo a la selección de sucursal.
+  const findStoresForAddress = useCallback(
+    async (address: CustomerAddressWithCoords) => {
+      setCurrentStep('finding-stores');
+      setDeliveryQuote(null);
+      setError(null);
 
-    setIsLoadingLocation(true);
-    setError(null);
+      const quote = await fetchDeliveryQuote(address);
 
-    navigator.geolocation.getCurrentPosition(
-      async (position) => {
-        const { latitude, longitude } = position.coords;
-
-        try {
-          // Geocodificar coordenadas a dirección (Mapbox inverso)
-          const resolved = await reverseGeocodeCoordinates(latitude, longitude);
-          if (!resolved) {
-            setError("No se pudo obtener la dirección exacta.");
-            setCurrentStep('address');
-            return;
-          }
-
-          const address: CustomerAddressWithCoords = {
-            ...resolved,
-            street: resolved.street || 'Ubicación detectada',
-          };
-
-          setAddressInput(
-            [address.street, address.city, address.state, address.postalCode].filter(Boolean).join(', ')
-          );
-          setCustomerAddress(address);
-          // Ir a confirmar mapa en lugar de validar directamente
-          setCurrentStep('map-confirm');
-        } catch (err) {
-          setError("Error al obtener tu dirección");
-        } finally {
-          setIsLoadingLocation(false);
-        }
-      },
-      (error) => {
-        console.error("Geolocation error:", error);
-        setError("No pudimos acceder a tu ubicación. Por favor ingresa tu dirección manualmente.");
-        setIsLoadingLocation(false);
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
-    );
-  }, [reverseGeocodeCoordinates]);
-
-  // Manejar envío de dirección manual
-  const handleAddressSubmit = useCallback(async () => {
-    if (!addressInput.trim()) {
-      setError("Por favor ingresa una dirección");
-      return;
-    }
-
-    setError(null);
-    setCurrentStep('validating');
-
-    try {
-      const address = await geocodeAddress(addressInput);
-      
-      if (!address) {
-        setError("No pudimos encontrar esa dirección. Intenta ser más específico.");
+      if (!quote) {
+        setError('No pudimos calcular el costo de envío. Intenta de nuevo.');
         setCurrentStep('address');
         return;
       }
 
-      setCustomerAddress(address);
-      // Ir a confirmar mapa
-      setCurrentStep('map-confirm');
-    } catch (err) {
-      setError("Error al validar tu dirección. Por favor intenta de nuevo.");
-      setCurrentStep('address');
-    }
-  }, [addressInput, geocodeAddress]);
+      if (!quote.allowed || quote.finalPrice == null) {
+        setDeliveryQuote(quote);
+        setError(quote.reason || 'Esta ubicación está fuera de nuestras zonas de entrega.');
+        setCurrentStep('address');
+        return;
+      }
+
+      const stores = await findNearbyStores(address);
+
+      if (stores.length === 0) {
+        setError('No encontramos tiendas cercanas a tu dirección. Intenta con otra ubicación.');
+        setCurrentStep('address');
+        return;
+      }
+
+      setDeliveryQuote(quote);
+      setNearbyStores(stores);
+      setCurrentStep('store-selection');
+    },
+    [fetchDeliveryQuote, findNearbyStores]
+  );
 
   const handleSavedAddress = useCallback(async (saved: StoredAddress) => {
     setError(null);
-    setAddressInput(saved.formattedAddress);
     setCurrentStep('validating');
 
     const hasCoordinates =
@@ -305,58 +184,14 @@ export default function ModernDeliveryFlow({ userId, onComplete, filterStoreId }
       : await geocodeAddress(saved.formattedAddress);
 
     if (!address) {
-      setError("No pudimos ubicar esta dirección guardada. Puedes escribirla nuevamente.");
+      setError("No pudimos ubicar esta dirección. Elige otra o agrega una nueva.");
       setCurrentStep('address');
       return;
     }
 
     setCustomerAddress(address);
-    localStorage.setItem(customerAddressStorageKey(userId), JSON.stringify(saved));
-    window.dispatchEvent(new CustomEvent("customerAddressChanged", { detail: saved }));
-    void fetch("/api/user/addresses", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ address: saved }),
-    }).catch(() => {});
-    setCurrentStep('map-confirm');
-  }, [geocodeAddress, userId]);
-
-  // Confirmar ubicación en mapa y buscar tiendas
-  const handleConfirmLocation = useCallback(async () => {
-    if (!customerAddress) return;
-
-    setCurrentStep('finding-stores');
-    setDeliveryQuote(null);
-    setError(null);
-
-    const quote = await fetchDeliveryQuote(customerAddress);
-
-    if (!quote) {
-      setError("No pudimos calcular el costo de envio. Intenta de nuevo.");
-      setCurrentStep('map-confirm');
-      return;
-    }
-
-    if (!quote.allowed || quote.finalPrice == null) {
-      setDeliveryQuote(quote);
-      setError(quote.reason || "Esta ubicacion esta fuera de nuestras zonas de entrega.");
-      setCurrentStep('map-confirm');
-      return;
-    }
-    
-    // Buscar tiendas cercanas
-    const stores = await findNearbyStores(customerAddress);
-    
-    if (stores.length === 0) {
-      setError("No encontramos tiendas cercanas a tu dirección. Intenta con otra ubicación.");
-      setCurrentStep('map-confirm'); // Regresar al mapa
-      return;
-    }
-
-    setDeliveryQuote(quote);
-    setNearbyStores(stores);
-    setCurrentStep('store-selection');
-  }, [customerAddress, fetchDeliveryQuote, findNearbyStores]);
+    await findStoresForAddress(address);
+  }, [geocodeAddress, findStoresForAddress]);
 
   // Manejar selección de tienda
   const handleStoreSelection = useCallback((store: any) => {
@@ -386,87 +221,14 @@ export default function ModernDeliveryFlow({ userId, onComplete, filterStoreId }
   if (currentStep === 'address') {
     return (
       <div className="space-y-4">
-        {/* Header */}
-        <div className="text-center space-y-2">
-          <h3 className="text-lg font-semibold text-gray-900">¿Dónde entregaremos tu pedido?</h3>
-        </div>
-
-        {savedAddresses.length > 0 && <label className="block space-y-2">
-          <span className="text-sm font-semibold text-gray-800">Usar una dirección guardada</span>
-          <div className="relative">
-            <MapPin className="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-[#eb1901]" />
-            <select
-              defaultValue=""
-              onChange={(event) => {
-                const address = savedAddresses.find((item) => item.id === event.target.value);
-                if (address) void handleSavedAddress(address);
-              }}
-              className="w-full appearance-none rounded-xl border-2 border-gray-300 bg-white py-3.5 pl-11 pr-10 text-sm font-medium text-gray-800 outline-none focus:border-[#eb1901] focus:ring-2 focus:ring-[#eb1901]/20"
-            >
-              <option value="" disabled>Elige Casa, Oficina u otra dirección</option>
-              {savedAddresses.map((address) => (
-                <option key={address.id} value={address.id}>
-                  {address.label} — {address.formattedAddress}
-                </option>
-              ))}
-            </select>
-            <ChevronRight className="pointer-events-none absolute right-3 top-1/2 h-5 w-5 -translate-y-1/2 rotate-90 text-gray-400" />
-          </div>
-        </label>}
-
-        {/* Botón de ubicación */}
-        <button
-          onClick={handleDetectLocation}
-          disabled={isLoadingLocation || !isGoogleMapsLoaded}
-          className="w-full flex items-center justify-center gap-3 px-4 py-4 bg-gradient-to-r from-[#eb1901] to-[#eb1901] text-white rounded-xl hover:from-rose-700 hover:to-rose-800 disabled:from-gray-400 disabled:to-gray-500 transition-all shadow-md hover:shadow-lg"
-        >
-          {isLoadingLocation ? (
-            <>
-              <Loader2 className="w-5 h-5 animate-spin" />
-              <span className="font-medium">Detectando ubicación...</span>
-            </>
-          ) : (
-            <>
-              <Navigation className="w-5 h-5" />
-              <span className="font-medium">Detectar mi ubicación</span>
-            </>
-          )}
-        </button>
-
-        {/* Separador */}
-        <div className="relative">
-          <div className="absolute inset-0 flex items-center">
-            <div className="w-full border-t border-gray-300"></div>
-          </div>
-          <div className="relative flex justify-center text-sm">
-            <span className="px-4 bg-white text-gray-500">o escribe tu dirección</span>
-          </div>
-        </div>
-
-        {/* Input manual */}
-        <div className="space-y-3">
-          <div className="relative">
-            <MapPin className="absolute left-3 top-1/2 transform -translate-y-1/2 w-5 h-5 text-gray-400" />
-            <input
-              type="text"
-              value={addressInput}
-              onChange={(e) => setAddressInput(e.target.value)}
-              onKeyPress={(e) => e.key === 'Enter' && handleAddressSubmit()}
-              placeholder="Ej: Calle Hidalgo 123, Pedro Escobedo"
-              className="w-full pl-11 pr-4 py-4 border-2 border-gray-300 rounded-xl focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-200 transition-all"
-              disabled={!isGoogleMapsLoaded}
-            />
-          </div>
-          
-          <button
-            onClick={handleAddressSubmit}
-            disabled={!addressInput.trim() || !isGoogleMapsLoaded}
-            className="w-full flex items-center justify-center gap-2 px-4 py-4 bg-white border-2 border-blue-600 text-blue-600 rounded-xl hover:bg-blue-50 disabled:border-gray-300 disabled:text-gray-400 disabled:hover:bg-white transition-all font-medium"
-          >
-            <span>Continuar</span>
-            <ChevronRight className="w-5 h-5" />
-          </button>
-        </div>
+        {/* Libreta de direcciones: el MISMO componente que usa /direcciones
+            (AddressManager → useUserAddresses → /api/user/addresses). Al
+            tocar una dirección, el flujo continúa con ella y sus coordenadas. */}
+        <AddressManager
+          userId={userId}
+          onSelect={(address) => void handleSavedAddress(address)}
+          autoOpenForm
+        />
 
         {/* Error */}
         {error && (
@@ -493,71 +255,6 @@ export default function ModernDeliveryFlow({ userId, onComplete, filterStoreId }
     );
   }
 
-  // Renderizar confirmación de mapa
-  if (currentStep === 'map-confirm') {
-    return (
-        <div className="space-y-4">
-            <div className="text-center space-y-1">
-                <h3 className="text-lg font-semibold text-gray-900">Confirma tu ubicación</h3>
-                <p className="text-sm text-gray-600">
-                    Arrastra el marcador rojo al punto exacto de entrega
-                </p>
-            </div>
-
-            <div className="relative w-full h-64 bg-gray-100 rounded-xl overflow-hidden border-2 border-gray-300">
-                <MapboxMap
-                    className="w-full h-64"
-                    center={{ lat: customerAddress!.latitude!, lng: customerAddress!.longitude! }}
-                    zoom={17}
-                    markers={[
-                        {
-                            id: 'delivery-pin',
-                            lat: customerAddress!.latitude!,
-                            lng: customerAddress!.longitude!,
-                            html: `<img src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(
-                                '<svg width="40" height="50" viewBox="0 0 40 50" xmlns="http://www.w3.org/2000/svg"><path d="M20 0C8.95 0 0 8.95 0 20C0 35 20 50 20 50S40 35 40 20C40 8.95 31.05 0 20 0Z" fill="#EF4444"/><circle cx="20" cy="20" r="8" fill="white"/><circle cx="20" cy="20" r="4" fill="#EF4444"/></svg>'
-                            )}" width="40" height="50" alt="" style="display:block" />`,
-                            anchor: 'bottom',
-                            draggable: true,
-                            onDragEnd: (next: { lat: number; lng: number }) => {
-                                setCustomerAddress((prev) =>
-                                    prev ? { ...prev, latitude: next.lat, longitude: next.lng } : prev
-                                );
-                            },
-                        },
-                    ]}
-                />
-            </div>
-
-            <div className="p-3 bg-rose-50 rounded-lg text-sm text-rose-800">
-                <span className="font-semibold block mb-1">Dirección detectada:</span>
-                {customerAddress?.street}, {customerAddress?.city}
-            </div>
-
-            {error && (
-                <div className="p-3 bg-red-50 text-red-700 rounded-lg text-sm">
-                    {error}
-                </div>
-            )}
-
-            <div className="flex gap-3">
-                <button
-                    onClick={() => setCurrentStep('address')}
-                    className="flex-1 py-3 px-4 bg-gray-100 text-gray-700 font-medium rounded-xl hover:bg-gray-200 transition-colors"
-                >
-                    Atrás
-                </button>
-                <button
-                    onClick={handleConfirmLocation}
-                    className="flex-[2] py-3 px-4 bg-[#eb1902] text-white font-medium rounded-xl hover:bg-rose-700 transition-colors flex items-center justify-center gap-2"
-                >
-                    Confirmar Ubicación
-                </button>
-            </div>
-        </div>
-    );
-  }
-
   // Renderizar buscando tiendas
   if (currentStep === 'finding-stores') {
       return (
@@ -565,7 +262,9 @@ export default function ModernDeliveryFlow({ userId, onComplete, filterStoreId }
             <div className="w-16 h-16 bg-green-100 rounded-full flex items-center justify-center animate-pulse">
             <Store className="w-8 h-8 text-green-600 animate-bounce" />
             </div>
-            <h3 className="text-lg font-semibold text-gray-900">Buscando tiendas cercanas...</h3>
+            <h3 className="text-lg font-semibold text-gray-900">
+              {filterStoreId ? "Calculando envío..." : "Buscando tiendas cercanas..."}
+            </h3>
         </div>
       );
   }
@@ -585,7 +284,7 @@ export default function ModernDeliveryFlow({ userId, onComplete, filterStoreId }
                 </p>
             </div>
             <button
-                onClick={() => setCurrentStep('map-confirm')}
+                onClick={() => setCurrentStep('address')}
                 className="text-xs text-blue-600 font-medium hover:underline ml-2 flex-shrink-0"
             >
                 Editar
@@ -603,7 +302,7 @@ export default function ModernDeliveryFlow({ userId, onComplete, filterStoreId }
                 Lo sentimos, la ubicación seleccionada está fuera de nuestras zonas de entrega a domicilio.
               </p>
               <button
-                onClick={() => setCurrentStep('map-confirm')}
+                onClick={() => setCurrentStep('address')}
                 className="mt-2 px-5 py-2.5 bg-red-600 hover:bg-red-700 text-white rounded-xl font-medium transition-colors flex items-center gap-2 text-sm shadow-md"
               >
                 <MapPin className="w-4 h-4" />
@@ -620,11 +319,7 @@ export default function ModernDeliveryFlow({ userId, onComplete, filterStoreId }
 
             {deliveryQuote && (
               <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">
-                <span className="font-semibold">Zona:</span> {deliveryQuote.zone?.name || "Tarifa especial"} ·
-                <span className="font-semibold"> Envio:</span> ${deliveryQuote.finalPrice} MXN
-                {deliveryQuote.deliveryBenefitDiscount ? (
-                  <span className="block text-xs">Beneficio: -${deliveryQuote.deliveryBenefitDiscount} MXN · lo absorbe {deliveryQuote.deliveryBenefitAbsorbedBy === "platform" ? "ElMenu" : "el restaurante"}.</span>
-                ) : null}
+                <span className="font-semibold">Zona:</span> {deliveryQuote.zone?.name || "Tarifa especial"}
               </div>
             )}
 
@@ -800,7 +495,6 @@ export default function ModernDeliveryFlow({ userId, onComplete, filterStoreId }
         <button
           onClick={() => {
             setCurrentStep('address');
-            setAddressInput("");
             setCustomerAddress(null);
             setNearbyStores([]);
             setSelectedStore(null);

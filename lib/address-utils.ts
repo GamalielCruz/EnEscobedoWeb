@@ -13,6 +13,7 @@ import type { MandadoAddressPoint } from "./mandado";
 import {
   mapboxForwardGeocode,
   mapboxReverseGeocode,
+  mapboxReversePlaceName,
   type MapboxGeocodeResult,
 } from "./mapbox";
 
@@ -53,15 +54,26 @@ export function mapboxResultToCustomerAddress(
 /**
  * Reverse geocoding: coordenadas → dirección legible (Mapbox).
  * Devuelve null si no se encuentra dirección o falla la petición.
+ * Incluye `placeName` cuando el pin cae sobre un negocio o lugar conocido.
  */
 export async function reverseGeocodeCustomerAddress(
   lat: number,
   lng: number
 ): Promise<Partial<CustomerAddress> | null> {
-  const result = await mapboxReverseGeocode(lat, lng);
+  const [result, placeName] = await Promise.all([
+    mapboxReverseGeocode(lat, lng),
+    mapboxReversePlaceName(lat, lng),
+  ]);
   const address = mapboxResultToCustomerAddress(result);
-  if (!address) return null;
-  return { ...address, latitude: lat, longitude: lng };
+  if (!address) {
+    return placeName ? { placeName, latitude: lat, longitude: lng } : null;
+  }
+  return {
+    ...address,
+    latitude: lat,
+    longitude: lng,
+    ...(placeName ? { placeName } : {}),
+  };
 }
 
 /**
