@@ -35,6 +35,7 @@ export function DriveSimPanel({
   finished,
   stageLabel,
   speed,
+  speedKmh,
   waitingForRoute,
   routeDiagnostic,
   onStart,
@@ -56,6 +57,8 @@ export function DriveSimPanel({
   finished: boolean;
   stageLabel: string;
   speed: number;
+  /** Velocidad instantánea del vehículo simulado (km/h). */
+  speedKmh?: number | null;
   waitingForRoute: boolean;
   /** Motivo del último fallo al pedir la ruta (solo diagnóstico dev). */
   routeDiagnostic?: string | null;
@@ -102,19 +105,23 @@ export function DriveSimPanel({
     return (
       <button
         onClick={() => setExpanded(true)}
-        className="absolute left-3 top-[17.5rem] z-30 flex items-center gap-1.5 rounded-full bg-white/95 px-3 py-2 text-xs font-black text-purple-700 shadow-[0_10px_30px_rgba(3,7,18,0.28)] ring-1 ring-black/5 backdrop-blur transition active:scale-95"
-        aria-label="Expandir panel de desarrollo"
-        title="Panel de desarrollo"
+        className="flex items-center gap-1.5 rounded-full bg-white/95 px-3 py-2 text-xs font-black text-purple-700 shadow-[0_10px_30px_rgba(3,7,18,0.28)] ring-1 ring-black/5 backdrop-blur transition active:scale-95"
+        aria-label="Abrir simulador de viaje"
+        title="Simulador de viaje (solo desarrollo)"
       >
         <FlaskConical className="h-3.5 w-3.5" />
-        {active && <span className="h-2 w-2 rounded-full bg-purple-500" aria-hidden />}
+        {active ? (
+          <span className="tabular-nums">{speedKmh ?? 0} km/h</span>
+        ) : (
+          <span>Simular viaje</span>
+        )}
         <ChevronUp className="h-3.5 w-3.5 text-gray-400" />
       </button>
     );
   }
 
   return (
-    <div className="absolute left-3 top-[17.5rem] z-30 w-[min(15.5rem,calc(100vw-1.5rem))] rounded-2xl bg-white/95 p-2.5 text-xs text-[#0b1b3a] shadow-[0_10px_30px_rgba(3,7,18,0.28)] ring-1 ring-black/5 backdrop-blur-sm">
+    <div className="w-[min(15.5rem,calc(100vw-1.5rem))] rounded-2xl bg-white/95 p-2.5 text-xs text-[#0b1b3a] shadow-[0_10px_30px_rgba(3,7,18,0.28)] ring-1 ring-black/5 backdrop-blur-sm">
       <div className="flex items-center justify-between gap-2">
         <span className="flex items-center gap-1 font-black uppercase tracking-wide text-purple-600">
           <FlaskConical className="h-3.5 w-3.5" />
@@ -245,8 +252,11 @@ export function DriveSimPanel({
       )}
 
       {active && (
-        <p className="mt-1.5 truncate text-[10px] font-medium text-gray-500">
-          Etapa: {stageLabel}
+        <p className="mt-1.5 flex items-center justify-between gap-2 text-[10px] font-medium text-gray-500">
+          <span className="truncate">Etapa: {stageLabel}</span>
+          <span className="shrink-0 font-mono tabular-nums text-[#0b1b3a]">
+            {Math.round(speedKmh ?? 0)} km/h
+          </span>
         </p>
       )}
       {waitingForRoute && (

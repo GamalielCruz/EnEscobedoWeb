@@ -56,6 +56,11 @@ export type MapboxWidthStop = { zoom: number; width: number };
 export type MapboxMapLine = {
   id: string;
   points: MapboxPoint[];
+  /**
+   * Trazos separados (p. ej. guiones de una ruta) dibujados en una sola capa.
+   * Tiene prioridad sobre `points` para la geometría.
+   */
+  segments?: MapboxPoint[][];
   color: string;
   width?: number;
   /** Si se indica, sustituye a `width` con una interpolación lineal por zoom. */
@@ -81,6 +86,11 @@ export type MapboxMapProps = {
   center: MapboxPoint;
   zoom?: number;
   styleUrl?: string;
+  /**
+   * Configuración de fragmentos del estilo (Mapbox Standard: `basemap`).
+   * Se aplica al crear el mapa, sin recargar el estilo después.
+   */
+  styleConfig?: Record<string, Record<string, unknown>> | null;
   /**
    * Estilo completo (JSON) en lugar de una URL. Útil para estilos de marca
    * construidos en runtime (lib/drive/map-styles.ts). Tiene prioridad sobre
@@ -137,14 +147,18 @@ function markerSignature(marker: MapboxMapMarker): string {
   ].join("|");
 }
 
-function toGeoJsonLine(points: MapboxPoint[]) {
+function toGeoJsonLine(points: MapboxPoint[], segments?: MapboxPoint[][]) {
+  const parts = segments && segments.length > 0 ? segments : [points];
+  const coordinates = parts.map((part) =>
+    part.map((point) => [point.lng, point.lat] as [number, number])
+  );
   return {
     type: "Feature" as const,
     properties: {},
-    geometry: {
-      type: "LineString" as const,
-      coordinates: points.map((point) => [point.lng, point.lat]),
-    },
+    geometry:
+      coordinates.length === 1
+        ? { type: "LineString" as const, coordinates: coordinates[0] }
+        : { type: "MultiLineString" as const, coordinates },
   };
 }
 
@@ -188,6 +202,7 @@ function lineSignature(line: MapboxMapLine): string {
     line.opacity ?? 0.9,
     line.dashed ? "dashed" : "solid",
     pointsSignature(line.points),
+    line.segments ? line.segments.map(pointsSignature).join("|") : "",
   ].join("|");
 }
 
@@ -211,6 +226,7 @@ export const MapboxMap = forwardRef<MapboxMapHandle, MapboxMapProps>(
       center,
       zoom = 14,
       styleUrl = MAPBOX_STYLE_LIGHT,
+      styleConfig,
       styleSpec,
       className,
       rotate = false,
@@ -274,6 +290,7 @@ export const MapboxMap = forwardRef<MapboxMapHandle, MapboxMapProps>(
           const map = new gl.Map({
             container: containerRef.current,
             style: styleSpec ?? styleUrl,
+            ...(styleConfig ? { config: styleConfig } : {}),
             center: [center.lng, center.lat],
             zoom,
             // fadeDuration 0: en navegación continua la cámara se mueve cada
@@ -358,7 +375,7 @@ export const MapboxMap = forwardRef<MapboxMapHandle, MapboxMapProps>(
         setReady(false);
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [styleUrl, styleSpec, rotate, showControls]);
+    }, [styleUrl, styleSpec, styleConfig, rotate, showControls]);
 
     // ── Marcadores (diff por id) ──
     useEffect(() => {
@@ -437,12 +454,16 @@ export const MapboxMap = forwardRef<MapboxMapHandle, MapboxMapProps>(
 
       const seen = new Set<string>();
       for (const line of lines) {
-        if (line.points.length < 2) continue;
+        const drawable =
+          line.segments && line.segments.length > 0
+            ? line.segments.some((part) => part.length >= 2)
+            : line.points.length >= 2;
+        if (!drawable) continue;
         const sourceId = `mm-line-${line.id}`;
         const layerId = sourceId;
         seen.add(layerId);
 
-        const data = toGeoJsonLine(line.points);
+        const data = toGeoJsonLine(line.points, line.segments);
         const source = map.getSource(sourceId) as GeoJSONSource | undefined;
         const signature = lineSignature(line);
         const signatureChanged = lineSignaturesRef.current.get(line.id) !== signature;

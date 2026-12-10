@@ -7,7 +7,9 @@ import { Button } from "@/components/ui/button";
 
 import { DashboardHeader } from "./DashboardHeader";
 import { DashboardSidebar } from "./DashboardSidebar";
+import type { StoreOperationalMode } from "./StoreStatusControl";
 import type { OwnedStore, SectionKey } from "./dashboard.types";
+import type { ScheduleOverview } from "@/lib/storeHours";
 
 type DashboardShellProps = {
   currentSection: SectionKey;
@@ -18,6 +20,11 @@ type DashboardShellProps = {
   onSelectStore: (storeId: string) => void;
   isOpen: boolean;
   highDemandMode: boolean;
+  schedule: ScheduleOverview;
+  manualOperationalStatus: StoreOperationalMode;
+  savingConfig: boolean;
+  onOperationalStatusChange: (nextValue: StoreOperationalMode) => void | Promise<boolean>;
+  onToggleHighDemand: (nextValue: boolean) => void;
   children: React.ReactNode;
 };
 
@@ -30,12 +37,17 @@ export function DashboardShell({
   onSelectStore,
   isOpen,
   highDemandMode,
+  schedule,
+  manualOperationalStatus,
+  savingConfig,
+  onOperationalStatusChange,
+  onToggleHighDemand,
   children,
 }: DashboardShellProps) {
   const [mobileOpen, setMobileOpen] = React.useState(false);
 
   return (
-    <div className="min-h-screen bg-[#f5f5f6] text-gray-900">
+    <div className="min-h-screen bg-gray-50 text-[#09193B]">
       <div className="mx-auto flex min-h-screen max-w-[1580px]">
         <DashboardSidebar
           currentSection={currentSection}
@@ -55,12 +67,17 @@ export function DashboardShell({
             onSelectStore={onSelectStore}
             isOpen={isOpen}
             highDemandMode={highDemandMode}
+            schedule={schedule}
+            manualOperationalStatus={manualOperationalStatus}
+            savingConfig={savingConfig}
+            onOperationalStatusChange={onOperationalStatusChange}
+            onToggleHighDemand={onToggleHighDemand}
             mobileMenuTrigger={
               <Button
                 type="button"
                 variant="outline"
                 size="icon"
-                className="h-8 w-8 rounded-full border-black/8 bg-white/90 text-gray-700 shadow-none md:hidden"
+                className="h-8 w-8 rounded-none border-2 border-gray-200 bg-white text-[#09193B] shadow-none md:hidden"
                 onClick={() => setMobileOpen(true)}
               >
                 <Menu className="h-4 w-4" />
@@ -68,7 +85,7 @@ export function DashboardShell({
             }
           />
 
-          <main className="flex-1 px-4 pb-5 pt-4 md:px-6 md:pb-6 md:pt-5">{children}</main>
+          <main className="flex-1 px-4 pb-6 pt-4 md:px-6 md:pb-8 md:pt-5">{children}</main>
         </div>
       </div>
     </div>

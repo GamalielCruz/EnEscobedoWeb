@@ -73,6 +73,9 @@ export function DriveRouteSheet({
   moving = false,
   /** Altura visible del panel de pedido: la hoja nunca puede ser más baja. */
   coverHeight,
+  /** Altura real de la hoja abierta (px): la página la usa para mantener el
+   *  botón "Centrar" por encima, nunca tapado por esta capa. */
+  onVisibleHeightChange,
   /** Abre el flujo de cancelación del viaje en curso (hoja de motivos).
    *  Sin handler, el menú ⋮ no se muestra. */
   onRequestCancel,
@@ -85,6 +88,7 @@ export function DriveRouteSheet({
   onResumeOffers: () => void;
   moving?: boolean;
   coverHeight?: number | null;
+  onVisibleHeightChange?: (height: number) => void;
   onRequestCancel?: () => void;
 }) {
   const dragControls = useDragControls();
@@ -139,6 +143,22 @@ export function DriveRouteSheet({
   useEffect(() => {
     if (!open) setMenuPos(null);
   }, [open]);
+
+  // Reporta la altura real de la hoja (el contenido cambia de alto, así que se
+  // mide con ResizeObserver). La página ancla el botón "Centrar" encima.
+  useEffect(() => {
+    if (!open) {
+      onVisibleHeightChange?.(0);
+      return;
+    }
+    const sheet = sheetRef.current;
+    if (!sheet) return;
+    const report = () => onVisibleHeightChange?.(sheet.getBoundingClientRect().height);
+    report();
+    const observer = new ResizeObserver(report);
+    observer.observe(sheet);
+    return () => observer.disconnect();
+  }, [open, onVisibleHeightChange]);
 
   // La tarjeta de fin de ruta solo cabe si no hay siguiente servicio (que
   // tiene prioridad sobre la tarjeta).

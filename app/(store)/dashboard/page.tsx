@@ -11,35 +11,37 @@ import { DashboardShell } from "@/components/dashboard/DashboardShell";
 import { DashboardStoreSection } from "@/components/dashboard/DashboardStoreSection";
 import type { SectionKey } from "@/components/dashboard/dashboard.types";
 import { getStoreOperationalState } from "@/lib/storeOperationalState";
+import { getScheduleOverview } from "@/lib/storeHours";
 import { useDashboardData } from "@/components/dashboard/useDashboardData";
 import { Skeleton } from "@/components/ui/skeleton";
 
 function DashboardLoading() {
   return (
-    <div role="status" aria-label="Cargando dashboard" className="min-h-screen bg-[#f6f7f9] p-4 sm:p-6">
-      <div className="mx-auto grid max-w-7xl gap-5 lg:grid-cols-[240px_1fr]">
-        <Skeleton className="hidden min-h-[720px] rounded-2xl lg:block" />
+    <div role="status" aria-label="Cargando dashboard" className="min-h-screen bg-gray-50 p-4 sm:p-6">
+      <div className="mx-auto grid max-w-[1580px] gap-5 lg:grid-cols-[248px_1fr]">
+        <Skeleton className="hidden min-h-[720px] rounded-none border-2 border-gray-200 bg-white lg:block" />
         <div className="space-y-5">
-          <div className="flex items-center justify-between rounded-2xl bg-white p-5">
+          <div className="flex items-center justify-between border-2 border-gray-200 bg-white p-4">
             <div className="space-y-2">
-              <Skeleton className="h-4 w-28" />
-              <Skeleton className="h-8 w-52" />
+              <Skeleton className="h-3 w-24" />
+              <Skeleton className="h-6 w-48" />
             </div>
-            <Skeleton className="h-10 w-32 rounded-lg" />
+            <Skeleton className="h-9 w-32 rounded-none" />
           </div>
-          <div className="grid gap-4 sm:grid-cols-3">
-            {Array.from({ length: 3 }).map((_, index) => (
-              <div key={index} className="space-y-3 rounded-2xl bg-white p-5">
-                <Skeleton className="h-4 w-24" />
-                <Skeleton className="h-9 w-20" />
-              </div>
-            ))}
+          <div className="flex items-center justify-between border-b-2 border-gray-200 pb-2">
+            <div className="space-y-2">
+              <Skeleton className="h-3 w-32" />
+              <Skeleton className="h-6 w-44" />
+            </div>
+            <Skeleton className="h-8 w-24 rounded-none" />
           </div>
-          <div className="space-y-4 rounded-2xl bg-white p-5">
-            <Skeleton className="h-6 w-40" />
-            <Skeleton className="h-20 w-full" />
-            <Skeleton className="h-20 w-full" />
-          </div>
+          {Array.from({ length: 2 }).map((_, index) => (
+            <div key={index} className="space-y-4 border-2 border-gray-200 bg-white p-5">
+              <Skeleton className="h-5 w-40" />
+              <Skeleton className="h-4 w-64" />
+              <Skeleton className="h-24 w-full rounded-none" />
+            </div>
+          ))}
         </div>
       </div>
       <span className="sr-only">Cargando dashboard...</span>
@@ -72,6 +74,8 @@ export default function DashboardPage() {
     availableCategories,
     categoryOrdering,
     activeOrders,
+    activeOrdersLoading,
+    activeLastUpdate,
     todayOrders,
     historyOrders,
     todayOrdersLoading,
@@ -81,7 +85,6 @@ export default function DashboardPage() {
     productRequests,
     storeRequests,
     pendingChanges,
-    metrics,
     refreshAvailableStores,
     claimStore,
     refreshProducts,
@@ -120,9 +123,12 @@ export default function DashboardPage() {
   if (!user) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-gray-50 p-6">
-        <div className="max-w-md rounded-2xl border border-gray-200 bg-white p-6 text-center shadow-sm">
-          <h1 className="text-2xl font-bold text-gray-900">Inicia sesion</h1>
-          <p className="mt-2 text-gray-600">
+        <div className="max-w-md border-2 border-gray-200 bg-white p-6 text-center">
+          <p className="text-[11px] font-black uppercase tracking-[0.22em] text-[#EB1902]">
+            Panel del dueno
+          </p>
+          <h1 className="mt-2 text-2xl font-black tracking-tight text-[#09193B]">Inicia sesion</h1>
+          <p className="mt-2 text-sm text-gray-500">
             Necesitas acceder con tu cuenta para ver el panel del dueno.
           </p>
         </div>
@@ -145,6 +151,7 @@ export default function DashboardPage() {
   const storeOperationalState = getStoreOperationalState(storeConfig);
   const isOpen = storeOperationalState.effectiveIsOpen;
   const highDemandMode = storeOperationalState.highDemandMode;
+  const scheduleOverview = getScheduleOverview(storeConfig?.operatingHours);
 
   return (
     <DashboardShell
@@ -156,27 +163,24 @@ export default function DashboardPage() {
       onSelectStore={setSelectedStoreId}
       isOpen={isOpen}
       highDemandMode={highDemandMode}
+      schedule={scheduleOverview}
+      savingConfig={savingStoreConfig}
+      manualOperationalStatus={storeOperationalState.manualOperationalStatus ?? "auto"}
+      onOperationalStatusChange={(nextValue) =>
+        saveStoreConfig({
+          isOpen: nextValue !== "closed",
+          manualOperationalStatus: nextValue,
+        })
+      }
+      onToggleHighDemand={(nextValue) => saveStoreConfig({ highDemandMode: nextValue })}
     >
       {section === "inicio" ? (
         <DashboardHomeSection
-          metrics={metrics}
           activeOrders={activeOrders}
-          isOpen={isOpen}
-          highDemandMode={highDemandMode}
-          savingConfig={savingStoreConfig}
-          onOperationalStatusChange={(nextValue) =>
-            saveStoreConfig({
-              isOpen: nextValue !== "closed",
-              manualOperationalStatus: nextValue,
-            })
-          }
-          manualOperationalStatus={storeOperationalState.manualOperationalStatus ?? "auto"}
-          onToggleHighDemand={(nextValue) =>
-            saveStoreConfig({ highDemandMode: nextValue })
-          }
+          updatingOrderNumber={updatingOrderNumber}
+          onUpdateOrderStatus={handleUpdateOrderStatus}
+          onRefreshActiveOrders={refreshActiveOrders}
           onGoToOrders={() => setSection("pedidos")}
-          onGoToProducts={() => setSection("productos")}
-          onGoToStore={() => setSection("mi-tienda")}
         />
       ) : null}
 
@@ -185,8 +189,8 @@ export default function DashboardPage() {
           activeOrders={activeOrders}
           todayOrders={todayOrders}
           historyOrders={historyOrders}
-          currentOrdersLoading={todayOrdersLoading || historyOrdersLoading}
-          currentLastUpdate={todayLastUpdate || historyLastUpdate}
+          currentOrdersLoading={activeOrdersLoading || todayOrdersLoading || historyOrdersLoading}
+          currentLastUpdate={activeLastUpdate || todayLastUpdate || historyLastUpdate}
           updatingOrderNumber={updatingOrderNumber}
           onRefreshActiveOrders={refreshActiveOrders}
           onRefreshTodayOrders={refreshTodayOrders}

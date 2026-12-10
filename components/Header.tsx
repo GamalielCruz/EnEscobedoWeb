@@ -13,8 +13,8 @@ import { PackageIcon, TrolleyIcon } from "@sanity/icons";
 import useBasketStore from "@/store/store";
 import Image from "next/image";
 import { useHydration } from "@/hooks/useHydration";
-import { useEffect, useState } from "react";
-import { usePathname, useSearchParams } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { AddressPicker } from "@/components/AddressPicker";
 
 type OwnedStore = { _id: string; name: string; storeId?: string };
@@ -22,11 +22,14 @@ type OwnedStore = { _id: string; name: string; storeId?: string };
 export function Header() {
   const { user, isLoaded } = useUser();
   const pathname = usePathname();
+  const router = useRouter();
   const searchParams = useSearchParams();
   const isHydrated = useHydration();
   const [ownedStores, setOwnedStores] = useState<OwnedStore[]>([]);
   const [isVisible, setIsVisible] = useState(true);
   const [lastScrollY, setLastScrollY] = useState(0);
+  const headerRef = useRef<HTMLElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const itemCount = useBasketStore((state) =>
     state.items.reduce((total, item) => total + item.quantity, 0)
   );
@@ -93,6 +96,22 @@ export function Header() {
     };
   }, [lastScrollY]);
 
+  // El encabezado publica su alto real (incluida la safe area) para que lo que
+  // se pega debajo —la barra de categorías de la tienda— sepa dónde empezar y
+  // no quede tapado cuando el encabezado reaparece al subir.
+  useEffect(() => {
+    const element = headerRef.current;
+    if (!element) return;
+    const publish = () => {
+      const height = isVisible ? element.offsetHeight : 0;
+      document.documentElement.style.setProperty("--app-header-h", `${height}px`);
+    };
+    publish();
+    const observer = new ResizeObserver(publish);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [isVisible]);
+
   const shouldShowManagerIcon =
     isHydrated &&
     isLoaded &&
@@ -106,9 +125,18 @@ export function Header() {
     return null;
   }
 
+  // La búsqueda se resuelve explícitamente con el router. Así el icono busca
+  // igual con click o toque aunque el navegador no envíe el formulario al
+  // pulsar el botón (pasa en algunos móviles); Enter usa el mismo camino.
+  const runSearch = () => {
+    const term = searchInputRef.current?.value.trim() ?? "";
+    router.push(term ? `/search?query=${encodeURIComponent(term)}` : "/search");
+  };
+
   return (
     <header
-      className={`sticky top-0 z-50 w-full border-b border-gray-100 bg-white px-3 py-2 transition-transform duration-300 ease-in-out motion-reduce:transition-none ${
+      ref={headerRef}
+      className={`sticky top-0 z-50 w-full border-b border-gray-100 bg-white px-3 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] transition-transform duration-300 ease-in-out motion-reduce:transition-none ${
         isVisible ? "translate-y-0" : "-translate-y-full"
       }`}
     >
@@ -128,9 +156,17 @@ export function Header() {
           </div>
 
           <div className="col-start-2 col-end-3 row-start-1 min-w-0 sm:px-2 lg:mx-auto lg:w-full lg:max-w-2xl">
-            <Form action="/search" className="w-full sm:max-w-lg lg:max-w-full">
+            <Form
+              action="/search"
+              className="w-full sm:max-w-lg lg:max-w-full"
+              onSubmit={(event) => {
+                event.preventDefault();
+                runSearch();
+              }}
+            >
               <div className="relative w-full">
                 <input
+                  ref={searchInputRef}
                   type="text"
                   name="query"
                   placeholder="Estoy buscando..."
@@ -161,7 +197,11 @@ export function Header() {
                 <button
                   type="submit"
                   aria-label="Buscar"
-                  className="absolute inset-y-0 right-0 flex w-10 items-center justify-center text-[#eb1901]"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    runSearch();
+                  }}
+                  className="absolute inset-y-0 right-0 flex h-full w-11 items-center justify-center text-[#eb1901]"
                 >
                   <SearchIcon className="w-5 h-5" />
                 </button>

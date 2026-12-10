@@ -1,31 +1,37 @@
 import { formatCurrency } from "@/lib/formatCurrency";
-import { imageUrl } from "@/lib/imageUrl";
-import Image from "next/image";
-import { getMyOrders } from "@/sanity/lib/orders/getMyOrders";
+import Link from "next/link";
+import { findMyOrderNumber, getOrdersPage } from "@/sanity/lib/orders/getMyOrders";
 import { auth } from "@clerk/nextjs/server";
 import { redirect } from "next/navigation";
-import {
-  Bell,
-  ChefHat,
-  CheckCircle,
-  Clock,
-  Package,
-  ShoppingBag,
-  Truck,
-} from "lucide-react";
+import { Clock, Package, ShoppingBag, Truck } from "lucide-react";
 
 import { OrdersRefresh } from "@/components/OrdersRefresh";
-import { RefreshOrdersButton } from "@/components/RefreshOrdersButton";
+import OrderTrackingScreen from "@/components/OrderTrackingScreen";
 import { OrdersStatusNotifications } from "@/components/OrdersStatusNotifications";
-import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
-import { DeliveryPinCard } from "@/components/DeliveryPinCard";
 import { NipStatusCard } from "@/components/NipStatusCard";
 import { PendingRatingPrompt } from "@/components/ratings/PendingRatingPrompt";
 import { orderRequiresDeliveryPin, revealDeliveryPin } from "@/lib/delivery-pin";
 import { buildNipSenderView } from "@/lib/nip-sender-view";
 
 const BRAND_COLOR = "#eb1902";
+
+// Cuántos pedidos se pintan de entrada. «Ver más» suma otra página al
+// listado en vez de volcar todo el historial de golpe.
+const ORDERS_PAGE_SIZE = 5;
+const ORDERS_MAX_LIMIT = 50;
+
+function parseLimit(value: string | string[] | undefined): number {
+  const raw = Array.isArray(value) ? value[0] : value;
+  const parsed = Number.parseInt(raw ?? "", 10);
+  if (!Number.isFinite(parsed) || parsed < ORDERS_PAGE_SIZE) return ORDERS_PAGE_SIZE;
+  return Math.min(parsed, ORDERS_MAX_LIMIT);
+}
+
+function parseOrder(value: string | string[] | undefined): string | null {
+  const raw = Array.isArray(value) ? value[0] : value;
+  return raw && raw.trim() ? raw.trim() : null;
+}
 
 interface ExtendedOrder {
   _id?: string;
@@ -65,6 +71,7 @@ interface ExtendedOrder {
   mandadoDetails?: string;
   mandadoEntregaSegura?: boolean;
   deliveryPinCiphertext?: string;
+  deliveryVerificationMethod?: string;
   deliveryVerificationStatus?: string;
   nipDeliveryStatus?: string;
   deliveryPinExpiresAt?: string;
@@ -76,25 +83,6 @@ interface ExtendedOrder {
   mandadoRecipientName?: string;
   mandadoRecipientPhone?: string;
 }
-
-const getOrderStep = (status: string | undefined) => {
-  if (!status) return 0;
-
-  const stepMap: Record<string, number> = {
-    pending: 1,
-    paid: 1,
-    pending_delivery: 1,
-    pending_pickup: 1,
-    processing: 2,
-    ready_for_pickup: 3,
-    shipped: 3,
-    completed: 4,
-    delivered: 4,
-    picked_up: 4,
-  };
-
-  return stepMap[status] || 0;
-};
 
 const getStatusLabel = (status: string | undefined, isClickCollect?: boolean) => {
   const labels: Record<string, string> = {
@@ -116,200 +104,44 @@ const getStatusLabel = (status: string | undefined, isClickCollect?: boolean) =>
   return labels[status || ""] || "Recibido";
 };
 
-const OrderStepper = ({
-  status,
-  isClickCollect,
-  isMandado,
-}: {
-  status: string | undefined;
-  isClickCollect: boolean | undefined;
-  isMandado?: boolean;
-}) => {
-  const currentStep = getOrderStep(status);
-  const progress = currentStep > 0 ? ((currentStep - 1) / 3) * 100 : 0;
-
-  const steps = [
-    { id: 1, label: "Recibido", icon: Bell },
-    { id: 2, label: isMandado ? "Asignando" : "Preparando", icon: isMandado ? Truck : ChefHat },
-    {
-      id: 3,
-      label: isClickCollect ? "Listo para Recoger" : "En Camino",
-      icon: isClickCollect ? ShoppingBag : Truck,
-    },
-    { id: 4, label: "Completado", icon: CheckCircle },
-  ];
-
-  return (
-    <div className="w-full py-5">
-      <div className="relative flex items-start justify-between">
-        <div className="absolute left-5 right-5 top-5 h-1 rounded-full bg-gray-200" />
-        <div
-          className="absolute left-5 top-5 h-1 rounded-full transition-all duration-500"
-          style={{ width: `calc((100% - 40px) * ${progress / 100})`, backgroundColor: BRAND_COLOR }}
-        />
-
-        {steps.map((step) => {
-          const isActive = step.id <= currentStep;
-          const isCurrent = step.id === currentStep;
-          const Icon = step.icon;
-
-          return (
-            <div key={step.id} className="relative z-10 flex w-20 flex-col items-center text-center sm:w-28">
-              <div
-                className={`flex h-10 w-10 items-center justify-center rounded-full border-2 transition-all ${
-                  isActive ? "text-white shadow-sm" : "border-gray-300 bg-white text-gray-400"
-                }`}
-                style={{
-                  backgroundColor: isActive ? BRAND_COLOR : "white",
-                  borderColor: isActive ? BRAND_COLOR : undefined,
-                }}
-              >
-                <Icon className={`h-5 w-5 ${isCurrent ? "animate-pulse" : ""}`} />
-              </div>
-              <p className={`mt-2 text-xs font-medium leading-tight ${isActive ? "text-gray-900" : "text-gray-400"}`}>
-                {step.label}
-              </p>
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-};
-
 const ActiveOrderCard = ({ order }: { order: ExtendedOrder }) => {
-  const createdAt = order.orderDate ?? order.createdAt;
   // Regla única de NIP: se muestra solo si la orden REALMENTE lo requiere
   // (mandados: Entrega segura activa; restaurantes: método pin pendiente).
   // La existencia de un NIP almacenado NO implica requisito.
-  // Restaurantes: el PIN se revela al cliente como hoy (cliente = destinatario).
   // Mandados: el PIN NO se revela aquí; lo decide NipStatusCard según el canal
   // (nunca al remitente cuando el canal es el destinatario).
-  const isMandado = order.serviceKind === "mandado";
-  const deliveryPin =
-    !isMandado &&
-    order.orderType === "delivery" &&
-    order.deliveryPinCiphertext &&
-    orderRequiresDeliveryPin(order as ExtendedOrder)
-      ? revealDeliveryPin(order.deliveryPinCiphertext)
-      : null;
+  // Experiencia del NIP (CASOS 1-8): view model puro, humano, sin estados
+  // técnicos de Meta. Aplica a mandados Y restaurantes: en restaurantes el
+  // código vive en la web del cliente, así que la tarjeta es la única forma en
+  // que lo ve (antes se ocultaba con `isMandado &&` y la entrega con NIP de un
+  // pedido de restaurante quedaba imposible de cerrar).
+  const nipView = orderRequiresDeliveryPin(order as ExtendedOrder)
+    ? buildNipSenderView(order as ExtendedOrder)
+    : null;
+  let nipPin: string | undefined;
+  try {
+    nipPin =
+      nipView?.showPinToSender && order.deliveryPinCiphertext
+        ? revealDeliveryPin(order.deliveryPinCiphertext)
+        : undefined;
+  } catch {
+    // Sin DELIVERY_PIN_SECRET válido no se puede descifrar: la tarjeta se pinta
+    // sin el código (el estado y las acciones siguen funcionando).
+    nipPin = undefined;
+  }
 
-  // Experiencia del remitente (CASOS 1-8): view model puro, humano, sin estados
-  // técnicos de Meta. El PIN solo se revela cuando el canal es el remitente y el
-  // mensaje fue enviado/entregado/falló (showPinToSender).
-  const nipView =
-    isMandado && orderRequiresDeliveryPin(order as ExtendedOrder)
-      ? buildNipSenderView(order as ExtendedOrder)
-      : null;
-  const nipPin =
-    nipView?.showPinToSender && order.deliveryPinCiphertext
-      ? revealDeliveryPin(order.deliveryPinCiphertext)
-      : undefined;
+  if (!order.orderNumber) {
+    return null;
+  }
 
   return (
-    <Card className="overflow-hidden border border-gray-200 shadow-sm">
-      <CardHeader className="border-l-4 bg-white pb-4" style={{ borderLeftColor: BRAND_COLOR }}>
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-wider text-gray-500">Orden #{order.orderNumber}</p>
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <h3 className="text-xl font-bold text-gray-900">
-                {formatCurrency(order.totalPrice ?? 0, order.currency)}
-              </h3>
-              <Badge variant="outline" className="border-gray-200 bg-gray-50 text-gray-700">
-                {getStatusLabel(order.status, order.isClickCollect)}
-              </Badge>
-              {order.isClickCollect && (
-                <Badge variant="outline" className="border-gray-200 bg-white text-gray-600">
-                  Click & Collect
-                </Badge>
-              )}
-            </div>
-          </div>
+    <section className="space-y-3">
+      {nipView && order._id && <NipStatusCard orderId={order._id} view={nipView} pin={nipPin} />}
 
-          {createdAt && (
-            <div className="text-left text-sm text-gray-500 sm:text-right">
-              <p>{new Date(createdAt).toLocaleDateString("es-MX")}</p>
-              <p>{new Date(createdAt).toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" })}</p>
-            </div>
-          )}
-        </div>
-      </CardHeader>
-
-      <CardContent className="pt-5">
-        {deliveryPin && <DeliveryPinCard pin={deliveryPin} />}
-        {nipView && order._id && <NipStatusCard orderId={order._id} view={nipView} pin={nipPin} />}
-        <OrderStepper status={order.status} isClickCollect={order.isClickCollect} isMandado={order.serviceKind === "mandado"} />
-
-        <div className="mt-4 rounded-lg border border-gray-100 bg-gray-50 p-4">
-          {order.isClickCollect && order.status === "ready_for_pickup" && order.pickupCode && (
-            <div className="mb-4 border-b border-gray-200 pb-4 text-center">
-              <p className="text-sm font-medium text-gray-700">Codigo</p>
-              <p className="mt-1 font-mono text-3xl font-bold tracking-widest" style={{ color: BRAND_COLOR }}>
-                {order.pickupCode}
-              </p>
-            </div>
-          )}
-
-          <p className="mb-3 flex items-center gap-2 text-sm font-semibold text-gray-700">
-            <ShoppingBag className="h-4 w-4" />
-            {order.serviceKind === "mandado" ? "Resumen del mandado" : "Resumen del pedido"}
-          </p>
-
-          {order.serviceKind === "mandado" ? (
-            <div className="space-y-3 rounded-md border border-gray-100 bg-white p-4 text-sm">
-              <p><strong>{order.mandadoMode === "purchase" ? "Comprar en:" : "Recoger en:"}</strong> {order.mandadoOrigin?.label}</p>
-              {order.mandadoOriginReference && <p className="text-xs text-gray-500">💬 Indicaciones para el repartidor: {order.mandadoOriginReference}</p>}
-              <p><strong>Entregar en:</strong> {order.mandadoDestination?.label}</p>
-              {order.mandadoDestinationReference && <p className="text-xs text-gray-500">💬 Indicaciones para el repartidor: {order.mandadoDestinationReference}</p>}
-              <p className="rounded-lg bg-gray-50 p-3 text-gray-700">{order.mandadoDetails}</p>
-            </div>
-          ) : <ul className="space-y-2">
-            {order.products?.map((item, idx) => (
-              <li
-                key={idx}
-                className="flex items-center justify-between gap-3 rounded-md border border-gray-100 bg-white p-2 text-sm"
-              >
-                <div className="flex min-w-0 items-center gap-3">
-                  {item.product?.image && (
-                    <div className="relative h-10 w-10 shrink-0 overflow-hidden rounded bg-gray-100">
-                      <Image
-                        src={imageUrl(item.product.image).url()}
-                        alt={item.product?.name ?? "Producto"}
-                        fill
-                        className="object-cover"
-                      />
-                    </div>
-                  )}
-                  <div className="min-w-0">
-                    <p className="truncate font-medium text-gray-900">
-                    </p>
-                      {item.quantity}x {item.product?.name}
-                    {item.notes ? (
-                      <p className="mt-1 text-xs text-amber-700">Instrucciones: {item.notes}</p>
-                    ) : null}
-                    {item.allergies?.length ? (
-                      <p className="mt-1 text-xs font-medium text-red-700">
-                        Alergias: {item.allergies.join(", ")}
-                      </p>
-                    ) : null}
-                  </div>
-                </div>
-                <span className="shrink-0 font-medium text-gray-700">
-                  {item.product?.price ? formatCurrency(item.product.price * (item.quantity ?? 1), order.currency) : "-"}
-                </span>
-              </li>
-            ))}
-          </ul>}
-
-          {order.amountDiscount ? (
-            <p className="mt-3 text-right text-sm font-medium" style={{ color: BRAND_COLOR }}>
-              Ahorraste: {formatCurrency(order.amountDiscount, order.currency)}
-            </p>
-          ) : null}
-        </div>
-      </CardContent>
-    </Card>
+      {/* Seguimiento completo en vivo: número de orden, total, fase,
+          repartidor asignado, detalles y acciones. */}
+      <OrderTrackingScreen orderNumber={order.orderNumber} embedded />
+    </section>
   );
 };
 
@@ -318,76 +150,136 @@ const PastOrderCard = ({ order }: { order: ExtendedOrder }) => {
   const createdAt = order.orderDate ?? order.createdAt;
 
   return (
-    <div className="flex flex-col justify-between gap-4 rounded-lg border bg-white p-4 transition-shadow hover:shadow-sm sm:flex-row sm:items-center">
+    <div className="flex flex-col justify-between gap-4 border-2 border-gray-200 bg-white p-4 transition-colors hover:border-gray-300 sm:flex-row sm:items-center">
       <div className="flex items-start gap-4">
-        <div className={`mt-1 h-3 w-3 shrink-0 rounded-full ${isCancelled ? "bg-red-500" : "bg-gray-900"}`} />
+        <div className={`mt-1 h-3 w-3 shrink-0 ${isCancelled ? "bg-[#EB1902]" : "bg-[#09193B]"}`} />
         <div>
-          <div className="flex items-center gap-2 font-medium text-gray-900">
+          <div className="flex flex-wrap items-center gap-2 text-sm font-bold text-[#09193B]">
             Orden #{order.orderNumber}
-            {order.isClickCollect && <Badge variant="outline" className="h-5 text-[10px]">Click & Collect</Badge>}
+            {order.isClickCollect && (
+              <span className="border-2 border-gray-200 px-1.5 py-0.5 text-[10px] font-black uppercase tracking-wide text-gray-500">
+                Click & Collect
+              </span>
+            )}
           </div>
-          <p className="mt-1 text-sm text-gray-500">
+          <p className="mt-1 text-xs text-gray-500">
             {createdAt ? new Date(createdAt).toLocaleDateString("es-MX") : ""} · {order.serviceKind === "mandado" ? "Mandado" : `${order.products?.length ?? 0} productos`}
           </p>
-          <Badge
-            variant="secondary"
-            className={`mt-2 text-xs font-normal ${
-              isCancelled ? "bg-red-50 text-red-700 hover:bg-red-100" : "bg-gray-100 text-gray-700 hover:bg-gray-100"
+          <p
+            className={`mt-2 inline-block border-2 px-2 py-0.5 text-[10px] font-black uppercase tracking-wide ${
+              isCancelled ? "border-[#EB1902] text-[#EB1902]" : "border-gray-200 text-gray-600"
             }`}
           >
             {getStatusLabel(order.status, order.isClickCollect)}
-          </Badge>
+          </p>
         </div>
       </div>
       <div className="text-right">
-        <p className="text-lg font-bold text-gray-900">{formatCurrency(order.totalPrice ?? 0, order.currency)}</p>
-        <span className="text-xs uppercase tracking-wide text-gray-400">Total</span>
+        <p className="text-lg font-black text-[#09193B]">{formatCurrency(order.totalPrice ?? 0, order.currency)}</p>
+        <span className="text-[10px] font-black uppercase tracking-wide text-gray-400">Total</span>
       </div>
     </div>
   );
 };
 
-async function Orders() {
+async function Orders({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const { userId } = await auth();
 
   if (!userId) {
     redirect("/");
   }
 
-  const orders = (await getMyOrders(userId)) as ExtendedOrder[];
+  const params = (await searchParams) ?? {};
+  const limit = parseLimit(params.limit);
+  const { orders: rows, total } = await getOrdersPage(userId, limit);
+  const orders = rows as ExtendedOrder[];
   const activeStatuses = ["pending", "paid", "processing", "pending_delivery", "pending_pickup", "shipped", "ready_for_pickup"];
 
   const activeOrders = orders.filter((order) => activeStatuses.includes(order.status || ""));
   const pastOrders = orders.filter((order) => !activeStatuses.includes(order.status || ""));
 
+  // Seguimiento en vivo del pedido recién creado (llegada desde el checkout
+  // con ?order=). Solo si el pedido es de este usuario: la lista sale de una
+  // consulta filtrada por clerkUserId, así que buscar aquí ya es seguro.
+  const focusedParam = parseOrder(params.order);
+  const focusedOrder = focusedParam
+    ? orders.find(
+        (order) => order.orderNumber === focusedParam || order._id === focusedParam
+      )
+    : undefined;
+  // Si el pedido no entra en la página visible (activo antiguo) se busca
+  // aparte; sigue filtrado por clerkUserId: no hay fuga entre usuarios.
+  const focusedNumber = focusedParam
+    ? focusedOrder?.orderNumber ?? (await findMyOrderNumber(userId, focusedParam))
+    : null;
+  // Si el pedido enfocado ya se pinta con su seguimiento dentro de «Pedidos en
+  // Curso», no repetimos el mismo panel arriba.
+  const focusedInList = focusedNumber
+    ? activeOrders.some((order) => order.orderNumber === focusedNumber)
+    : false;
+  const showFocusedTracking = Boolean(focusedNumber) && !focusedInList;
+  const hasMore = total > orders.length;
+  const listHref = limit > ORDERS_PAGE_SIZE ? `/orders?limit=${limit}` : "/orders";
+  const moreHref = `/orders?limit=${limit + ORDERS_PAGE_SIZE}${
+    focusedNumber ? `&order=${encodeURIComponent(focusedNumber)}` : ""
+  }`;
+
   return (
-    <div className="flex min-h-screen flex-col items-center bg-gray-50 p-4 pt-4 sm:pt-8">
+    <div className="min-h-screen bg-gray-50 pb-8 pt-4 sm:pt-6">
       <OrdersRefresh userId={userId} />
 
-      <div className="w-full max-w-3xl space-y-8">
+      <div className="mx-auto w-full max-w-3xl space-y-7 px-4">
         <OrdersStatusNotifications />
 
-        <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-          <div>
-            <h1 className="text-3xl font-bold tracking-tight text-gray-900">Mis Pedidos</h1>
-            <p className="mt-1 text-sm text-gray-500">Estado y resumen de tus compras</p>
-          </div>
-          <RefreshOrdersButton />
+        <div>
+          <p className="text-[11px] font-black uppercase tracking-[0.22em] text-[#EB1902]">
+            Tus pedidos
+          </p>
+          <h1 className="mt-1 text-2xl font-black text-[#09193B] md:text-3xl">Mis pedidos</h1>
+          <p className="mt-1 text-sm text-gray-500">Estado y resumen de tus compras</p>
         </div>
 
         {/* Tarjeta de calificación: pedido entregado hace < 72 h sin evaluar. */}
         <PendingRatingPrompt />
 
+        {/* Seguimiento en vivo del pedido por el que se llegó desde el checkout. */}
+        {showFocusedTracking && focusedNumber && (
+          <section className="space-y-3">
+            <div className="flex items-center justify-between gap-3 border-b-2 border-gray-200 pb-2">
+              <div className="flex items-center gap-2">
+                <Truck className="h-4 w-4" style={{ color: BRAND_COLOR }} />
+                <h2 className="text-[11px] font-black uppercase tracking-[0.22em] text-[#09193B]">
+                  Estado de tu pedido
+                </h2>
+              </div>
+              <Link
+                href={listHref}
+                scroll={false}
+                className="text-[11px] font-black uppercase tracking-wide text-[#EB1902] underline underline-offset-4"
+              >
+                Ver todos
+              </Link>
+            </div>
+            <OrderTrackingScreen orderNumber={focusedNumber} embedded />
+          </section>
+        )}
+
         <section className="space-y-6">
-          <div className="flex items-center gap-2 border-b pb-2">
-            <Package className="h-5 w-5" style={{ color: BRAND_COLOR }} />
-            <h2 className="text-lg font-semibold text-gray-800">Pedidos en Curso</h2>
+          <div className="flex items-center gap-2 border-b-2 border-gray-200 pb-2">
+            <Package className="h-4 w-4" style={{ color: BRAND_COLOR }} />
+            <h2 className="text-[11px] font-black uppercase tracking-[0.22em] text-[#09193B]">
+              Pedidos en curso
+            </h2>
           </div>
 
           {activeOrders.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-gray-300 bg-white py-12 text-center">
-              <ShoppingBag className="mx-auto mb-3 h-12 w-12 text-gray-300" />
-              <p className="font-medium text-gray-500">No tienes pedidos en curso.</p>
+            <div className="border-2 border-dashed border-gray-300 bg-white py-12 text-center">
+              <ShoppingBag className="mx-auto mb-3 h-10 w-10 text-gray-300" />
+              <p className="text-sm font-bold text-gray-500">No tienes pedidos en curso.</p>
             </div>
           ) : (
             <div className="space-y-6">
@@ -400,9 +292,11 @@ async function Orders() {
 
         {pastOrders.length > 0 && (
           <section className="space-y-4 pt-4">
-            <div className="flex items-center gap-2 border-b pb-2">
-              <Clock className="h-5 w-5 text-gray-500" />
-              <h2 className="text-lg font-semibold text-gray-600">Historial</h2>
+            <div className="flex items-center gap-2 border-b-2 border-gray-200 pb-2">
+              <Clock className="h-4 w-4 text-gray-500" />
+              <h2 className="text-[11px] font-black uppercase tracking-[0.22em] text-gray-500">
+                Historial
+              </h2>
             </div>
             <div className="space-y-3">
               {pastOrders.map((order) => (
@@ -410,6 +304,22 @@ async function Orders() {
               ))}
             </div>
           </section>
+        )}
+
+        {/* Paginación del listado: primero unos cuantos, el resto a demanda. */}
+        {hasMore && (
+          <div className="flex flex-col items-center gap-2 pt-2">
+            <Link
+              href={moreHref}
+              scroll={false}
+              className="border-2 border-[#09193B] px-5 py-2.5 text-[11px] font-black uppercase tracking-wide text-[#09193B] transition-colors hover:bg-[#09193B] hover:text-white"
+            >
+              Ver más órdenes
+            </Link>
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-400">
+              Mostrando {orders.length} de {total}
+            </p>
+          </div>
         )}
       </div>
     </div>

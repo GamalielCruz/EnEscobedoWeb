@@ -163,6 +163,10 @@ const COMMUNITY_DRIVERS_QUERY = `*[_type == "repartidor" && activo == true && di
   ultimaActividad
 }`;
 
+// Conteo de repartidores en línea SIN el filtro de tienda/tipo de pedido. Sirve
+// solo para explicar al operador por qué no hubo candidatos (diagnóstico).
+const ANY_AVAILABLE_DRIVERS_COUNT_QUERY = `count(*[_type == "repartidor" && activo == true && disponible == true && estadoDisponibilidad == "available" && aceptaNuevasOfertas != false && (!defined(disponibleHasta) || disponibleHasta > $now)])`;
+
 const DRIVER_BY_ID_QUERY = `*[_type == "repartidor" && _id == $driverId][0]{
   _id,
   nombre,
@@ -911,7 +915,32 @@ export async function dispatchWaitingOrdersForDriver(driverId: string): Promise<
   return redispatchOrders(waitingOrderIds);
 }
 
-export async function dispatchDeliveryOffer(orderId: string, options: DispatchOptions = {}): Promise<boolean> {
+/**
+ * Resultado de un intento de oferta con el MOTIVO cuando no se envió.
+ *
+ * `dispatchDeliveryOffer` devuelve solo boolean (lo usan webhooks, cron y el
+ * ciclo de vida de la oferta), pero el Dispatch Center necesita saber POR QUÉ
+ * falló: antes cualquier motivo se reportaba como "revisa repartidores
+ * disponibles", incluso cuando el bloqueo era el modo del Dispatch Center, el
+ * estado del pedido o el interruptor ELMENU_DRIVER_DELIVERY_ENABLED.
+ */
+export type DispatchOfferReason =
+  | "not_found"
+  | "dispatch_mode"
+  | "dispatch_disabled"
+  | "not_dispatchable"
+  | "already_offered"
+  | "no_drivers"
+  | "error";
+
+export type DispatchOfferResult =
+  | { ok: true }
+  | { ok: false; reason: DispatchOfferReason; info: string };
+
+export async function dispatchDeliveryOfferDetailed(
+  orderId: string,
+  options: DispatchOptions = {}
+): Promise<DispatchOfferResult> {
   console.log(`[delivery-dispatch] iniciando dispatch ${orderId}`);
 
   // Modo del Dispatch Center: en manual/asistido el sistema NO ofrece pedidos
@@ -920,20 +949,36 @@ export async function dispatchDeliveryOffer(orderId: string, options: DispatchOp
   if (dispatchConfig && dispatchConfig.mode !== "auto") {
     console.log(`[delivery-dispatch] modo ${dispatchConfig.mode}: se omite oferta automática ${orderId}`);
     await setOrdersWaiting([orderId], `dispatch_mode_${dispatchConfig.mode}`).catch(() => null);
-    return false;
+    return {
+      ok: false,
+      reason: "dispatch_mode",
+      info: `El modo ${dispatchConfig.mode} del Dispatch Center no ejecuta el algoritmo automático; el pedido queda en espera de asignación manual.`,
+    };
   }
 
   try {
     const order = (await backendClient.fetch(ORDER_QUERY, { orderId })) as DispatchOrder | null;
     if (!order) {
       console.error(`[delivery-dispatch] orden no encontrada ${orderId}`);
-      return false;
+      return { ok: false, reason: "not_found", info: "El pedido no existe." };
     }
     if (!isOrderDispatchEnabled({
       orderType: order.orderType,
       serviceKind: order.serviceKind,
       storeHasOwnDelivery: order.storeHasOwnDelivery,
-    })) return false;
+    })) {
+      const info = order.orderType === "pickup"
+        ? "El pedido es para recoger en tienda: no genera oferta de reparto."
+        : "El reparto con repartidores de ElMenu está desactivado para este pedido (ELMENU_DRIVER_DELIVERY_ENABLED=false y la tienda no tiene reparto propio).";
+      console.log("[delivery-dispatch] reparto deshabilitado", {
+        orderId: order._id,
+        orderNumber: order.orderNumber,
+        orderType: order.orderType,
+        serviceKind: order.serviceKind,
+        storeHasOwnDelivery: order.storeHasOwnDelivery,
+      });
+      return { ok: false, reason: "dispatch_disabled", info };
+    }
     if (!isOrderDispatchable(order)) {
       console.log("[delivery-dispatch] pedido no despachable", {
         orderId: order._id,
@@ -942,15 +987,45 @@ export async function dispatchDeliveryOffer(orderId: string, options: DispatchOp
         orderStatus: order.orderStatus,
         paymentStatus: order.paymentStatus,
       });
-      return false;
+      const details = [order.status, order.orderStatus, order.paymentStatus].filter(Boolean).join(" / ");
+      return {
+        ok: false,
+        reason: "not_dispatchable",
+        info: `El pedido no está en un estado despachable${details ? ` (${details})` : ""}.`,
+      };
     }
     if (order.deliveryOfertaEnviada && order.offeredToRef) {
       console.log("[delivery-dispatch] orden ya ofrecida", { orderId: order._id, orderNumber: order.orderNumber, offeredTo: order.offeredToRef });
-      return false;
+      return {
+        ok: false,
+        reason: "already_offered",
+        info: "El pedido ya tiene una oferta pendiente; cancélala antes de volver a ofertar.",
+      };
     }
-    return dispatchSingleOffer(order, options.excludedDriverIds ?? []);
+
+    const sent = await dispatchSingleOffer(order, options.excludedDriverIds ?? []);
+    if (sent) return { ok: true };
+
+    // Sin candidatos: distinguir "no hay nadie en línea" de "hay repartidores
+    // en línea pero no cumplen las reglas" evita el mensaje genérico que hacía
+    // pensar que el sistema no veía al repartidor disponible.
+    const onlineCount = await backendClient
+      .fetch<number>(ANY_AVAILABLE_DRIVERS_COUNT_QUERY, { now: new Date().toISOString() })
+      .catch(() => 0);
+    return {
+      ok: false,
+      reason: "no_drivers",
+      info: onlineCount > 0
+        ? `Hay ${onlineCount} repartidor(es) en línea, pero ninguno cumple las reglas de asignación para este pedido (tienda asignada, sesión vencida o estado distinto de disponible).`
+        : "No hay repartidores en línea en este momento.",
+    };
   } catch (error) {
     console.error("[delivery-dispatch] error general", error);
-    return false;
+    return { ok: false, reason: "error", info: "No se pudo ejecutar el algoritmo de asignación." };
   }
+}
+
+export async function dispatchDeliveryOffer(orderId: string, options: DispatchOptions = {}): Promise<boolean> {
+  const result = await dispatchDeliveryOfferDetailed(orderId, options);
+  return result.ok;
 }

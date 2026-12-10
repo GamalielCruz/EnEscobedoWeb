@@ -87,6 +87,11 @@ const HISTORY_ORDERS_QUERY = `*[
   ${ORDERS_BASE_FILTER}
   && orderDate < $beforeAt
 ] | order(orderDate desc) [0...100] ${ORDER_PROJECTION}`;
+const FINAL_ORDER_STATUSES = ["completed", "cancelled", "delivered", "picked_up", "failed"];
+const ACTIVE_ORDERS_QUERY = `*[
+  ${ORDERS_BASE_FILTER}
+  && !(status in $finalStatuses)
+] | order(orderDate desc) [0...100] ${ORDER_PROJECTION}`;
 const ORDER_BY_NUMBER = `*[_type == "order" && orderNumber == $orderNumber][0]{
   _id,
   orderNumber,
@@ -168,14 +173,24 @@ export async function GET(request: NextRequest) {
     const ownsStore = ownedStores?.some((s) => s._id === storeId);
     if (!ownsStore) return NextResponse.json({ error: "No tienes permiso para esta tienda" }, { status: 403 });
 
-    const query = scope === "today" ? TODAY_ORDERS_QUERY : scope === "history" ? HISTORY_ORDERS_QUERY : ALL_ORDERS_QUERY;
-    const queryParams: Record<string, string> = { storeId };
+    const query =
+      scope === "today"
+        ? TODAY_ORDERS_QUERY
+        : scope === "history"
+          ? HISTORY_ORDERS_QUERY
+          : scope === "active"
+            ? ACTIVE_ORDERS_QUERY
+            : ALL_ORDERS_QUERY;
+    const queryParams: Record<string, string | string[]> = { storeId };
     if (scope === "today" && startAt && endAt) {
       queryParams.startAt = startAt;
       queryParams.endAt = endAt;
     }
     if (scope === "history" && beforeAt) {
       queryParams.beforeAt = beforeAt;
+    }
+    if (scope === "active") {
+      queryParams.finalStatuses = FINAL_ORDER_STATUSES;
     }
 
     const orders = await readSanity.fetch<Array<{ paymentProvider?: string; paymentStatus?: string }>>(query, queryParams);
@@ -218,7 +233,12 @@ export async function PATCH(request: NextRequest) {
 
     const now = new Date().toISOString();
     const orderType = order.orderType === "pickup" ? "pickup" : "delivery";
-    const mapped: Partial<{ orderStatus: OrderStatusValue; dispatchStatus: DispatchStatusValue }> = status ? mapStoreStatus(orderType, status) : {};
+    // "preparing"/"ready" solo marcan la preparación: el pedido conserva su
+    // estado (por ejemplo "shipped" con repartidor ya asignado) y no sale del
+    // despacho.
+    const isPreparationOnly = status === "preparing" || status === "ready";
+    const mapped: Partial<{ orderStatus: OrderStatusValue; dispatchStatus: DispatchStatusValue }> =
+      status && !isPreparationOnly ? mapStoreStatus(orderType, status) : {};
     const orderStatus = (body.orderStatus || mapped.orderStatus || order.orderStatus || "pending") as OrderStatusValue;
     if (orderType === "delivery" && orderStatus === "delivered") {
       return NextResponse.json({ error: "La entrega debe completarse verificando el PIN" }, { status: 409 });
@@ -240,10 +260,14 @@ export async function PATCH(request: NextRequest) {
       settlementStatus = "cancelled";
     }
 
-    const updateData: Record<string, unknown> = {
-      ...buildStateFields({ orderType, orderStatus, paymentStatus, dispatchStatus, settlementStatus, paymentMethod: order.paymentMethod }),
-      updatedAt: now,
-    };
+    const nextState = buildStateFields({ orderType, orderStatus, paymentStatus, dispatchStatus, settlementStatus, paymentMethod: order.paymentMethod });
+    // En "preparing"/"ready" no se reescribe ningún campo de estado: si se
+    // recalculara el legacy `status` el pedido saldría de la consulta del
+    // repartidor (`status == "shipped"`).
+    const updateData: Record<string, unknown> = isPreparationOnly
+      ? { updatedAt: now }
+      : { ...nextState, updatedAt: now };
+    const legacyStatus = isPreparationOnly ? order.status : nextState.status;
     const scheduledPreparationStarted = shouldStartScheduledPreparation({
       fulfillmentTiming: order.fulfillmentTiming,
       nextOrderStatus: orderStatus,
@@ -252,6 +276,23 @@ export async function PATCH(request: NextRequest) {
     if (scheduledPreparationStarted) {
       updateData.preparationStatus = "in_preparation";
       updateData.preparationStartedAt = now;
+    }
+    if (isPreparationOnly) {
+      if (status === "ready") {
+        updateData.preparationStatus = "completed";
+        if (!order.readyAt) updateData.readyAt = now;
+      } else {
+        updateData.preparationStatus = "in_preparation";
+        if (order.preparationStatus !== "in_preparation") {
+          updateData.preparationStartedAt = now;
+        }
+      }
+    }
+    if (!isPreparationOnly && orderStatus === "processing" && !scheduledPreparationStarted) {
+      updateData.preparationStatus = "in_preparation";
+      if (order.preparationStatus !== "in_preparation") {
+        updateData.preparationStartedAt = now;
+      }
     }
 
     if (orderStatus === "ready_for_pickup" && !order.readyAt) {
@@ -325,7 +366,7 @@ export async function PATCH(request: NextRequest) {
     }
     events.push({
       type: "manual_admin_action",
-      payload: { orderStatus, paymentStatus, dispatchStatus, settlementStatus: updateData.settlementStatus },
+      payload: { orderStatus, paymentStatus, dispatchStatus, settlementStatus },
     });
 
     if (orderType === "pickup" && orderStatus === "ready_for_pickup" && order.phone) {
@@ -380,7 +421,7 @@ export async function PATCH(request: NextRequest) {
       data: {
         orderId: updated._id,
         orderNumber,
-        status: updateData.status,
+        status: legacyStatus,
         orderStatus,
         paymentStatus,
         dispatchStatus,

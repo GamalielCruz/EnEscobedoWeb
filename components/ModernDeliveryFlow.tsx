@@ -34,6 +34,18 @@ type DeliveryQuote = {
   debug?: string[];
 };
 
+/** Estado de espera del flujo: mismo lenguaje que el checkout (spinner rojo,
+ *  título navy en mayúsculas y tarjeta de borde recto). */
+function FlowLoading({ label, detail }: { label: string; detail?: string }) {
+  return (
+    <div className="flex flex-col items-center justify-center gap-3 border-2 border-gray-200 bg-white px-4 py-10 text-center">
+      <Loader2 className="h-7 w-7 animate-spin text-[#EB1902]" aria-hidden />
+      <p className="text-sm font-black uppercase tracking-wide text-[#09193B]">{label}</p>
+      {detail && <p className="max-w-xs text-xs leading-relaxed text-gray-500">{detail}</p>}
+    </div>
+  );
+}
+
 export default function ModernDeliveryFlow({ userId, onComplete, filterStoreId }: ModernDeliveryFlowProps) {
   // Estados del flujo
   const [currentStep, setCurrentStep] = useState<FlowStep>('address');
@@ -245,28 +257,17 @@ export default function ModernDeliveryFlow({ userId, onComplete, filterStoreId }
 
   // Renderizar validación / geocoding
   if (currentStep === 'validating') {
-    return (
-      <div className="flex flex-col items-center justify-center py-12 space-y-4">
-        <div className="w-16 h-16 bg-blue-100 rounded-full flex items-center justify-center animate-pulse">
-          <Loader2 className="w-8 h-8 text-blue-600 animate-spin" />
-        </div>
-        <h3 className="text-lg font-semibold text-gray-900">Validando dirección...</h3>
-      </div>
-    );
+    return <FlowLoading label="Validando dirección" />;
   }
 
   // Renderizar buscando tiendas
   if (currentStep === 'finding-stores') {
-      return (
-        <div className="flex flex-col items-center justify-center py-12 space-y-4">
-            <div className="w-16 h-16 bg-green-100 rounded-full flex items-center justify-center animate-pulse">
-            <Store className="w-8 h-8 text-green-600 animate-bounce" />
-            </div>
-            <h3 className="text-lg font-semibold text-gray-900">
-              {filterStoreId ? "Calculando envío..." : "Buscando tiendas cercanas..."}
-            </h3>
-        </div>
-      );
+    return (
+      <FlowLoading
+        label={filterStoreId ? "Calculando envío" : "Buscando tiendas cercanas"}
+        detail="Estamos revisando la cobertura de entrega para tu dirección."
+      />
+    );
   }
 
   // Renderizar selección de tienda
@@ -292,22 +293,29 @@ export default function ModernDeliveryFlow({ userId, onComplete, filterStoreId }
         </div>
 
         {isOutsidePolygon ? (
-          <div className="space-y-4 p-5 text-center border-2 border-red-200 bg-red-50 rounded-xl animate-fade-in">
-            <div className="flex flex-col items-center gap-2">
-              <div className="p-3 bg-red-100 rounded-full text-red-600">
-                <AlertCircle className="w-8 h-8" />
+          <div className="border-2 border-[#09193B] bg-white p-4">
+            <div className="flex items-start gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center bg-[#EB1902] text-white">
+                <AlertCircle className="h-5 w-5" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="text-[11px] font-black uppercase tracking-[0.18em] text-[#EB1902]">
+                  Fuera de cobertura
+                </p>
+                <h4 className="mt-1 text-base font-black text-[#09193B]">
+                  Servicio no disponible
+                </h4>
+                <p className="mt-1 text-sm text-gray-600">
+                  La ubicación seleccionada está fuera de nuestras zonas de entrega a domicilio.
+                </p>
+                <button
+                  onClick={() => setCurrentStep('address')}
+                  className="mt-3 inline-flex items-center gap-2 bg-[#EB1902] px-4 py-2.5 text-xs font-black uppercase tracking-wide text-white transition-colors hover:bg-[#c11300]"
+                >
+                  <MapPin className="h-4 w-4" />
+                  Editar ubicación
+                </button>
               </div>
-              <h4 className="text-md font-bold text-red-800">Servicio no disponible</h4>
-              <p className="text-sm text-red-700 max-w-sm">
-                Lo sentimos, la ubicación seleccionada está fuera de nuestras zonas de entrega a domicilio.
-              </p>
-              <button
-                onClick={() => setCurrentStep('address')}
-                className="mt-2 px-5 py-2.5 bg-red-600 hover:bg-red-700 text-white rounded-xl font-medium transition-colors flex items-center gap-2 text-sm shadow-md"
-              >
-                <MapPin className="w-4 h-4" />
-                Editar ubicación
-              </button>
             </div>
           </div>
         ) : (

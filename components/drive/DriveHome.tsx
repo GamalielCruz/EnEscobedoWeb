@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   ArrowLeft,
   Bell,
   Loader2,
   Map,
+  Power,
   UserRound,
   Wallet,
   X,
@@ -41,6 +42,14 @@ import { DriveProfile } from "@/components/drive/DriveProfile";
  */
 
 type HomeSection = "notifications" | "wallet" | "profile";
+
+/** Saludo según la hora local del repartidor. */
+function greetingForNow(date: Date): string {
+  const hour = date.getHours();
+  if (hour < 12) return "Buenos días";
+  if (hour < 19) return "Buenas tardes";
+  return "Buenas noches";
+}
 
 const SECTIONS: {
   id: HomeSection;
@@ -83,12 +92,18 @@ export function DriveHome({
   onConnect,
   /** true mientras la conexión está en curso (deshabilita el CTA). */
   connecting = false,
+  /** Vista previa del mapa (la monta la página con el mismo estilo del mapa). */
+  mapPreview,
+  /** Lugar con pedidos esperando cerca del conductor (null = sin demanda). */
+  demandLabel,
 }: {
   open: boolean;
   onClose: () => void;
   connected: boolean;
   onConnect: () => void;
   connecting?: boolean;
+  mapPreview?: ReactNode;
+  demandLabel?: string | null;
 }) {
   const [section, setSection] = useState<HomeSection | null>(null);
 
@@ -120,15 +135,21 @@ export function DriveHome({
           <div className="shrink-0 bg-[#09193B] px-5 pb-7 pt-[max(1.25rem,env(safe-area-inset-top))] text-white">
             <div className="flex items-start justify-between">
               <div className="min-w-0">
-                <p className="text-xs font-bold uppercase tracking-wide text-white/60">
-                  ElMenu Drive
-                </p>
-                <h1 className="mt-1 text-2xl font-black leading-tight">
-                  Hola 👋
-                </h1>
-                <p className="mt-1 text-sm font-medium text-white/70">
-                  Tu panel de inicio
-                </p>
+                {/* Con demanda cerca, el saludo se sustituye por el aviso, con
+                    la misma fuente display (Poppins) de los mensajes de espera
+                    de la tarjeta y sin animación. */}
+                {demandLabel ? (
+                  <h1
+                    className="text-2xl font-bold leading-tight"
+                    style={{ fontFamily: "var(--font-display, inherit)" }}
+                  >
+                    ¡Hay demanda en {demandLabel}!
+                  </h1>
+                ) : (
+                  <h1 className="text-2xl font-black leading-tight">
+                    {greetingForNow(new Date())}
+                  </h1>
+                )}
               </div>
               <button
                 type="button"
@@ -154,6 +175,17 @@ export function DriveHome({
                   <p className="mt-1 text-xs font-medium text-white/70">
                     Recibiendo pedidos en el mapa
                   </p>
+                  {mapPreview && (
+                    /* Tocar el mapa regresa a la vista de mapa. */
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      aria-label="Volver al mapa"
+                      className="mt-4 block h-64 w-full overflow-hidden transition active:opacity-90"
+                    >
+                      {mapPreview}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={onClose}
@@ -165,22 +197,54 @@ export function DriveHome({
                 </>
               ) : (
                 <>
-                  <span className="text-base font-bold">Fuera de servicio</span>
-                  <p className="mt-1 text-xs font-medium text-white/70">
-                    No recibirás nuevos pedidos hasta conectarte
-                  </p>
+                  {mapPreview && (
+                    /* Tocar el mapa regresa a la vista de mapa. */
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      aria-label="Volver al mapa"
+                      className="mt-4 block h-64 w-full overflow-hidden transition active:opacity-90"
+                    >
+                      {mapPreview}
+                    </button>
+                  )}
+                  {/* Mismo botón "Conectar" de la espera: el anillo que nace
+                      en el icono y el rótulo con la animación de espera
+                      (aurora + vaivén), ya definidos en globals.css. */}
                   <button
                     type="button"
                     onClick={onConnect}
                     disabled={connecting}
-                    className="mt-4 flex w-full items-center justify-center gap-2 bg-[#EB1902] py-3.5 text-sm font-black uppercase tracking-wide text-white transition active:scale-[0.99] disabled:opacity-60"
+                    className="relative mt-4 inline-flex w-full items-center justify-center gap-2.5 overflow-hidden bg-[#EB1902] px-10 py-4 text-base font-black uppercase tracking-wide text-white transition hover:bg-[#850C22] active:scale-[0.97] disabled:opacity-50"
                   >
                     {connecting ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <Loader2 className="h-6 w-6 animate-spin" />
                     ) : (
-                      <Map className="h-4 w-4" />
+                      <>
+                        <span className="relative flex h-5 w-5 shrink-0 items-center justify-center">
+                          <span
+                            aria-hidden="true"
+                            className="drive-icon-ping pointer-events-none absolute inset-0 rounded-full border border-white/80"
+                          />
+                          <Power className="relative h-5 w-5" strokeWidth={2.5} />
+                        </span>
+                        <span className="drive-label-aurora" aria-label="Conectar">
+                          {Array.from("Conectar").map((letter, index) => (
+                            <span
+                              key={`${letter}-${index}`}
+                              aria-hidden="true"
+                              className="drive-letter-float"
+                              style={{
+                                animationDuration: "8.5s",
+                                animationDelay: `${(-((8 - index) * 0.12)).toFixed(3)}s`,
+                              }}
+                            >
+                              {letter}
+                            </span>
+                          ))}
+                        </span>
+                      </>
                     )}
-                    Comenzar a recibir
                   </button>
                 </>
               )}

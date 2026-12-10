@@ -24,7 +24,7 @@ export function DashboardSidebar({
     <>
       <div
         className={cn(
-          "fixed inset-0 z-40 bg-black/30 transition-opacity md:hidden",
+          "fixed inset-0 z-40 bg-[#09193B]/40 transition-opacity md:hidden",
           mobileOpen ? "opacity-100" : "pointer-events-none opacity-0"
         )}
         onClick={onCloseMobile}
@@ -32,29 +32,29 @@ export function DashboardSidebar({
 
       <aside
         className={cn(
-          "fixed inset-y-0 left-0 z-50 flex w-[248px] flex-col border-r border-black/6 bg-[#fbfbfc] px-3 py-3 transition-transform md:sticky md:top-0 md:h-screen md:translate-x-0",
+          "fixed inset-y-0 left-0 z-50 flex w-[248px] flex-col border-r-2 border-gray-200 bg-white transition-transform md:sticky md:top-0 md:h-screen md:translate-x-0",
           mobileOpen ? "translate-x-0" : "-translate-x-full"
         )}
       >
-        <div className="mb-4 flex items-center justify-between px-2 py-1">
+        <div className="mb-5 flex items-center justify-between border-b-2 border-gray-200 px-4 py-4">
           <div className="space-y-1">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#850C22]">
+            <p className="text-[11px] font-black uppercase tracking-[0.22em] text-[#EB1902]">
               ElMenu.site
             </p>
-            <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-gray-950">
+            <h2 className="text-[15px] font-black tracking-tight text-[#09193B]">
               Operacion de tienda
             </h2>
           </div>
           <button
             type="button"
-            className="rounded-md p-2 text-gray-500 hover:bg-gray-100 md:hidden"
+            className="rounded-none p-2 text-gray-500 hover:bg-gray-100 md:hidden"
             onClick={onCloseMobile}
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <nav className="space-y-1">
+        <nav className="space-y-1 px-2">
           {sidebarItems.map((item) => {
             const Icon = item.icon;
             const active = currentSection === item.key;
@@ -65,22 +65,22 @@ export function DashboardSidebar({
                 type="button"
                 onClick={() => onSectionChange(item.key)}
                 className={cn(
-                  "group flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm font-medium transition-colors",
+                  "group flex w-full items-center gap-3 rounded-none px-3 py-2.5 text-left text-[13px] font-black uppercase tracking-wide transition-colors",
                   active
-                    ? "bg-white text-gray-950 shadow-[inset_0_0_0_1px_rgba(17,24,39,0.06)]"
-                    : "text-gray-600 hover:bg-white/80 hover:text-gray-900"
+                    ? "bg-[#09193B] text-white"
+                    : "text-gray-500 hover:bg-gray-50 hover:text-[#09193B]"
                 )}
               >
                 <span
                   className={cn(
-                    "h-1.5 w-1.5 rounded-full transition-colors",
-                    active ? "bg-[#EB1902]" : "bg-transparent group-hover:bg-gray-300"
+                    "h-2 w-2 rounded-none transition-colors",
+                    active ? "bg-[#EB1902]" : "bg-gray-200 group-hover:bg-gray-400"
                   )}
                 />
                 <Icon
                   className={cn(
                     "h-4 w-4 transition-colors",
-                    active ? "text-[#850C22]" : "text-gray-400 group-hover:text-gray-600"
+                    active ? "text-white" : "text-gray-400 group-hover:text-[#09193B]"
                   )}
                 />
                 <span>{item.label}</span>
@@ -89,9 +89,11 @@ export function DashboardSidebar({
           })}
         </nav>
 
-        <div className="mt-auto rounded-xl border border-black/6 bg-white px-4 py-3">
-          <p className="text-xs font-semibold uppercase tracking-[0.12em] text-gray-500">Panel</p>
-          <p className="mt-1 text-sm font-medium text-gray-900">
+        <div className="mt-auto m-3 border-2 border-gray-200 bg-[#fafafa] px-4 py-3">
+          <p className="text-[11px] font-black uppercase tracking-[0.14em] text-gray-500">
+            Panel
+          </p>
+          <p className="mt-1.5 text-[13px] font-semibold leading-5 text-[#09193B]">
             Gestion diaria, cambios y seguimiento sin salir del dashboard.
           </p>
         </div>

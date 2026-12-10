@@ -17,12 +17,24 @@ export type TrackingDriver = {
   calificacion: number | null;
 };
 
+/** Estado del comercio, usado para colorear el paso del restaurante. */
+export type RestaurantState = "received" | "preparing" | "ready" | "picked_up";
+
+/** Ubicación más reciente reportada por el repartidor. */
+export type TrackingDriverLocation = {
+  lat: number;
+  lng: number;
+  at: string;
+};
+
+export type TrackingPoint = { lat: number; lng: number };
+
 export type TrackingSummary = {
   storeName: string;
   storeAddress: string;
   destination: string;
   destinationReference: string;
-  items: Array<{ quantity: number; name: string }>;
+  items: Array<{ quantity: number; name: string; image?: string | null }>;
   total: number | null;
   currency: string;
 };
@@ -33,13 +45,23 @@ export type TrackingState = {
   phase: CustomerTrackingPhase;
   phaseLabel: string;
   phaseHint: string | null;
+  /** Click & Collect: sin repartidor; el código se muestra al cliente. */
+  isPickup?: boolean;
+  pickupCode?: string | null;
   prolonged: { message: string; hint: string } | null;
   canCancel: boolean;
   paymentMethod: string | null;
   paymentStatus: string | null;
   driver: TrackingDriver | null;
   summary: TrackingSummary;
+  /** Fecha de creación del pedido (chip de la cabecera). */
+  createdAt?: string | null;
   updatedAt: string | null;
+  restaurantState?: RestaurantState | null;
+  driverLocation?: TrackingDriverLocation | null;
+  routeDestination?: TrackingPoint | null;
+  /** 0-1 de aproximación al comercio según la ubicación reportada. */
+  driverApproachProgress?: number | null;
 };
 
 type FetchState = "idle" | "polling" | "reconnecting";

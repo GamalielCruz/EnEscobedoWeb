@@ -76,15 +76,15 @@ export function ProductEditorDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] max-w-5xl overflow-y-auto rounded-2xl border-black/8 p-0 shadow-[0_18px_60px_rgba(15,23,42,0.16)]">
+      <DialogContent className="max-h-[90vh] max-w-5xl overflow-y-auto rounded-none border-2 border-gray-200 p-0 shadow-none">
         <DialogHeader>
-          <div className="border-b border-black/6 px-6 py-5">
+          <div className="border-b-2 border-gray-200 px-6 py-5">
             <div className="flex flex-wrap items-center gap-2">
               <DashboardStatusPill tone="accent">
                 {editingProductId ? "Edicion" : "Nuevo producto"}
               </DashboardStatusPill>
             </div>
-            <DialogTitle className="mt-3 text-xl">
+            <DialogTitle className="mt-3 text-xl font-black tracking-tight text-[#09193B]">
               {editingProductId ? "Editar producto" : "Agregar producto"}
             </DialogTitle>
             <DialogDescription className="mt-1">
@@ -97,10 +97,10 @@ export function ProductEditorDialog({
 
         <form onSubmit={onSubmit} className="px-6 pb-6">
           <Tabs defaultValue="basic" className="w-full">
-            <TabsList className="mt-5 grid h-10 w-full grid-cols-3 rounded-lg border border-black/6 bg-[#f6f6f7] p-1">
-              <TabsTrigger className="rounded-md text-[13px] data-[state=active]:bg-white data-[state=active]:shadow-[0_1px_2px_rgba(15,23,42,0.06)]" value="basic">Basico</TabsTrigger>
-              <TabsTrigger className="rounded-md text-[13px] data-[state=active]:bg-white data-[state=active]:shadow-[0_1px_2px_rgba(15,23,42,0.06)]" value="media">Imagen y categorias</TabsTrigger>
-              <TabsTrigger className="rounded-md text-[13px] data-[state=active]:bg-white data-[state=active]:shadow-[0_1px_2px_rgba(15,23,42,0.06)]" value="options">Opciones</TabsTrigger>
+            <TabsList className="mt-5 grid h-10 w-full grid-cols-3 gap-1 rounded-none border-2 border-gray-200 bg-white p-0">
+              <TabsTrigger className="h-full rounded-none text-[11px] font-black uppercase tracking-wide text-gray-500 shadow-none data-[state=active]:bg-[#09193B] data-[state=active]:text-white data-[state=active]:shadow-none" value="basic">Basico</TabsTrigger>
+              <TabsTrigger className="h-full rounded-none text-[11px] font-black uppercase tracking-wide text-gray-500 shadow-none data-[state=active]:bg-[#09193B] data-[state=active]:text-white data-[state=active]:shadow-none" value="media">Imagen y categorias</TabsTrigger>
+              <TabsTrigger className="h-full rounded-none text-[11px] font-black uppercase tracking-wide text-gray-500 shadow-none data-[state=active]:bg-[#09193B] data-[state=active]:text-white data-[state=active]:shadow-none" value="options">Opciones</TabsTrigger>
             </TabsList>
 
             <TabsContent value="basic" className="space-y-4 pt-4">
@@ -108,7 +108,7 @@ export function ProductEditorDialog({
                 <Label htmlFor="product-name">Nombre del producto *</Label>
                 <Input
                   id="product-name"
-                  className="mt-1 h-10 rounded-lg border-black/8 shadow-none"
+                  className="mt-1 h-10 rounded-none border-2 border-gray-200 shadow-none focus-visible:ring-0"
                   value={formState.name}
                   onChange={(event) =>
                     setFormState((current) => ({ ...current, name: event.target.value }))
@@ -123,7 +123,7 @@ export function ProductEditorDialog({
                   <Label htmlFor="product-price">Precio *</Label>
                   <Input
                     id="product-price"
-                    className="mt-1 h-10 rounded-lg border-black/8 shadow-none"
+                    className="mt-1 h-10 rounded-none border-2 border-gray-200 shadow-none focus-visible:ring-0"
                     type="number"
                     min="0"
                     step="0.01"
@@ -138,7 +138,7 @@ export function ProductEditorDialog({
                   <Label htmlFor="product-stock">Inventario</Label>
                   <Input
                     id="product-stock"
-                    className="mt-1 h-10 rounded-lg border-black/8 shadow-none"
+                    className="mt-1 h-10 rounded-none border-2 border-gray-200 shadow-none focus-visible:ring-0"
                     type="number"
                     min="0"
                     value={formState.stock}
@@ -154,7 +154,7 @@ export function ProductEditorDialog({
                 <Textarea
                   id="product-description"
                   rows={5}
-                  className="mt-1 resize-none rounded-lg border-black/8 shadow-none"
+                  className="mt-1 resize-none rounded-none border-2 border-gray-200 shadow-none focus-visible:ring-0"
                   value={formState.description}
                   onChange={(event) =>
                     setFormState((current) => ({
@@ -166,7 +166,7 @@ export function ProductEditorDialog({
                 />
               </div>
 
-              <div className="grid gap-3 rounded-xl border border-black/6 bg-[#fafafb] p-4 md:grid-cols-2">
+              <div className="grid gap-3 border-2 border-gray-200 bg-[#fafafa] p-4 md:grid-cols-2">
                 <label className="flex items-start gap-3">
                   <Checkbox
                     checked={formState.allowSpecialInstructions}
@@ -176,7 +176,7 @@ export function ProductEditorDialog({
                   />
                   <span>
                     <span className="block text-sm font-medium">Instrucciones especiales</span>
-                    <span className="block text-xs text-gray-500">Permite notas como "sin cebolla".</span>
+                    <span className="block text-xs text-gray-500">Permite notas como &quot;sin cebolla&quot;.</span>
                   </span>
                 </label>
                 <label className="flex items-start gap-3">
@@ -202,7 +202,7 @@ export function ProductEditorDialog({
                 </Label>
                 <div className="mt-2 space-y-3">
                   {formState.image ? (
-                    <div className="rounded-xl border border-black/6 bg-[#fafafb] p-4">
+                    <div className="border-2 border-gray-200 bg-[#fafafa] p-4">
                       <div className="flex items-center justify-between">
                         <p className="text-sm font-medium text-[#20096F]">Imagen cargada</p>
                         <Button
@@ -221,7 +221,7 @@ export function ProductEditorDialog({
                       </p>
                     </div>
                   ) : (
-                    <div className="rounded-xl border border-dashed border-gray-300 bg-[#fafafb] p-6 text-center">
+                    <div className="border-2 border-dashed border-gray-300 bg-[#fafafa] p-6 text-center">
                       <ImageIcon className="mx-auto mb-2 h-10 w-10 text-gray-400" />
                       <Label htmlFor="product-image-upload" className="cursor-pointer text-[#EB1902] hover:underline">
                         {uploadingImage ? "Subiendo..." : "Seleccionar imagen"}
@@ -274,7 +274,7 @@ export function ProductEditorDialog({
                 </div>
 
                 {availableCategories.length > 0 ? (
-                  <div className="max-h-56 space-y-2 overflow-y-auto rounded-xl border border-black/6 p-3">
+                  <div className="max-h-56 space-y-2 overflow-y-auto border-2 border-gray-200 p-3">
                     {availableCategories.map((category) => (
                       <div key={category._id} className="flex items-center gap-2">
                         <Checkbox
@@ -334,16 +334,16 @@ export function ProductEditorDialog({
               </div>
 
               {formState.optionGroups.length === 0 ? (
-                <div className="rounded-xl border-2 border-dashed border-gray-200 p-8 text-center text-sm text-gray-500">
+                <div className="border-2 border-dashed border-gray-300 p-8 text-center text-sm text-gray-500">
                   No hay grupos de opciones. Ejemplo: tamano, extras o ingredientes.
                 </div>
               ) : (
                 <div className="space-y-4">
                   {formState.optionGroups.map((group, groupIndex) => (
-                    <div key={group._key} className="rounded-xl border border-black/6 bg-[#fafafb] p-4">
+                    <div key={group._key} className="border-2 border-gray-200 bg-[#fafafa] p-4">
                       <div className="space-y-3">
                         <div className="flex items-center justify-between">
-                          <p className="font-semibold text-gray-900">Grupo {groupIndex + 1}</p>
+                          <p className="text-sm font-black uppercase tracking-wide text-[#09193B]">Grupo {groupIndex + 1}</p>
                           <Button
                             type="button"
                             variant="ghost"
@@ -363,7 +363,7 @@ export function ProductEditorDialog({
                           <div>
                             <Label>Titulo</Label>
                             <Input
-                              className="mt-1 h-10 rounded-lg border-black/8 shadow-none"
+                              className="mt-1 h-10 rounded-none border-2 border-gray-200 shadow-none focus-visible:ring-0"
                               value={group.title}
                               onChange={(event) =>
                                 setFormState((current) => ({
@@ -378,7 +378,7 @@ export function ProductEditorDialog({
                           <div>
                             <Label>Descripcion</Label>
                             <Input
-                              className="mt-1 h-10 rounded-lg border-black/8 shadow-none"
+                              className="mt-1 h-10 rounded-none border-2 border-gray-200 shadow-none focus-visible:ring-0"
                               value={group.description || ""}
                               onChange={(event) =>
                                 setFormState((current) => ({
@@ -423,12 +423,12 @@ export function ProductEditorDialog({
                                 }))
                               }
                             >
-                              <SelectTrigger className="mt-1 h-10 rounded-lg border-black/8 shadow-none">
+                              <SelectTrigger className="mt-1 h-10 rounded-none border-2 border-gray-200 shadow-none focus-visible:ring-0">
                                 <SelectValue />
                               </SelectTrigger>
-                              <SelectContent className="rounded-xl border-black/8 shadow-[0_10px_28px_rgba(15,23,42,0.08)]">
-                                <SelectItem value="single">Una opcion</SelectItem>
-                                <SelectItem value="multiple">Multiples</SelectItem>
+                              <SelectContent className="rounded-none border-2 border-gray-200 shadow-none">
+                                <SelectItem value="single" className="rounded-none">Una opcion</SelectItem>
+                                <SelectItem value="multiple" className="rounded-none">Multiples</SelectItem>
                               </SelectContent>
                             </Select>
                           </div>
@@ -476,7 +476,7 @@ export function ProductEditorDialog({
                           ) : (
                             <div className="space-y-2">
                               {group.options.map((option, optionIndex) => (
-                                <div key={option._key} className="rounded-xl border border-black/6 bg-white p-3">
+                                <div key={option._key} className="border-2 border-gray-200 bg-white p-3">
                                   <div className="mb-2 flex items-center justify-between">
                                     <p className="text-sm font-medium text-gray-800">
                                       Opcion {optionIndex + 1}
@@ -507,7 +507,7 @@ export function ProductEditorDialog({
                                     <div>
                                       <Label>Etiqueta</Label>
                                       <Input
-                                        className="mt-1 h-10 rounded-lg border-black/8 shadow-none"
+                                        className="mt-1 h-10 rounded-none border-2 border-gray-200 shadow-none focus-visible:ring-0"
                                         value={option.label}
                                         onChange={(event) =>
                                           setFormState((current) => ({
@@ -531,7 +531,7 @@ export function ProductEditorDialog({
                                     <div>
                                       <Label>Costo adicional</Label>
                                       <Input
-                                        className="mt-1 h-10 rounded-lg border-black/8 shadow-none"
+                                        className="mt-1 h-10 rounded-none border-2 border-gray-200 shadow-none focus-visible:ring-0"
                                         type="number"
                                         step="0.01"
                                         value={option.priceDelta}

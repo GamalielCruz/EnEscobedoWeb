@@ -253,29 +253,33 @@ function AddToBasketWithCustomization({
           </div>
         )}
 
-        {/* Botón de agregar */}
-        <button
-          onClick={handleAddToBasket}
-          disabled={disabled || isLoading || hasUnselectedRequired}
-          className={`
-            sticky bottom-0 z-10 w-full bg-[#70E000] text-[#143800] px-4 py-3 rounded-xl
-            disabled:bg-gray-300 disabled:text-gray-500 disabled:cursor-not-allowed
-            flex items-center justify-center transition-all duration-200
-            font-bold text-lg min-h-[56px] shadow-sm hover:shadow-md
-            ${hasUnselectedRequired ? 'bg-orange-500 hover:bg-orange-600' : 'hover:bg-[#62c900]'}
-          `}
-        >
-          {isLoading ? (
-            <span className="flex items-center gap-2">
-              <Loader className="w-5 h-5 animate-spin" />
-              Agregando...
-            </span>
-          ) : (
-            <span className="flex items-center gap-2">
-              {hasUnselectedRequired ? 'Selecciona opciones *' : `Agregar 1 al carrito · $${totalPrice.toFixed(2)}`}
-            </span>
-          )}
-        </button>
+        {/* Botón de agregar: barra al pie del sidebar (no un botón suelto
+            flotando sobre el contenido) con safe area de iOS, para que el
+            gesto de inicio no quede pegado al botón. */}
+        <div className="sticky bottom-0 z-10 -mx-5 -mb-5 border-t border-gray-100 bg-white px-5 pt-3 pb-[calc(1rem_+_env(safe-area-inset-bottom))] sm:-mx-6 sm:-mb-6 sm:px-6">
+          <button
+            onClick={handleAddToBasket}
+            disabled={disabled || isLoading || hasUnselectedRequired}
+            className={`
+              w-full bg-[#70E000] text-[#143800] px-4 py-3 rounded-xl
+              disabled:bg-gray-300 disabled:text-gray-500 disabled:cursor-not-allowed
+              flex items-center justify-center transition-all duration-200
+              font-bold text-lg min-h-[56px] shadow-sm hover:shadow-md
+              ${hasUnselectedRequired ? 'bg-orange-500 hover:bg-orange-600' : 'hover:bg-[#62c900]'}
+            `}
+          >
+            {isLoading ? (
+              <span className="flex items-center gap-2">
+                <Loader className="w-5 h-5 animate-spin" />
+                Agregando...
+              </span>
+            ) : (
+              <span className="flex items-center gap-2">
+                {hasUnselectedRequired ? 'Selecciona opciones *' : `Agregar 1 al carrito · $${totalPrice.toFixed(2)}`}
+              </span>
+            )}
+          </button>
+        </div>
       </div>
 
 
@@ -328,7 +332,7 @@ function AddToBasketWithCustomization({
               />
             </label>
           </div>
-          <div className="fixed inset-x-0 bottom-0 border-t border-gray-200 bg-white p-4">
+          <div className="fixed inset-x-0 bottom-0 border-t border-gray-200 bg-white px-4 pt-4 pb-[calc(1rem_+_env(safe-area-inset-bottom))]">
             <button type="button" onClick={() => setShowAllergies(false)} className="mx-auto block min-h-14 w-full max-w-lg rounded-xl bg-[#70E000] px-4 font-bold text-[#143800] transition hover:bg-[#62c900]">
               Guardar
             </button>

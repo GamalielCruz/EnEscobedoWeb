@@ -15,6 +15,8 @@ type DriverOrder = {
   etaMinutes: number | null;
   dispatchStatus: string;
   mandadoState: "assigned" | "pickup_arrival" | "en_route" | "destination_arrival" | "delivered" | null;
+  /** Restaurantes: sello del repartidor al recoger el pedido (null si no). */
+  driverPickupCompletedAt: string | null;
   mandadoOriginLabel: string | null;
   mandadoDestinationLabel: string | null;
   mandadoDetails: string | null;
@@ -22,10 +24,14 @@ type DriverOrder = {
   mandadoDestinationReference: string | null;
   /** Dirección de la tienda/punto de recogida (información secundaria). */
   storeAddress: string | null;
+  /** Logo de la tienda (null si no tiene imagen o es un mandado). */
+  storeImageUrl: string | null;
   /** Qué recoger: nombres de productos (restaurantes) hasta 3. */
   itemsSummary: string[] | null;
-  /** Cantidad del primer producto (restaurantes). */
-  itemsQuantity: number | null;
+  /** Foto de cada producto del resumen, en el mismo orden (null si no tiene). */
+  itemsImageUrls: (string | null)[] | null;
+  /** Cantidad de cada producto del resumen, en el mismo orden. */
+  itemsQuantities: (number | null)[] | null;
   paymentLabel: string;
   totalPrice: number;
   /** Nombre del cliente/destinatario (para el contexto de entrega). */
@@ -47,6 +53,18 @@ type DriverOffer = {
   etaMinutes: number | null;
   paymentLabel: string;
   totalPrice: number;
+  /** Ganancia del repartidor por este servicio (null si no viene del server). */
+  driverPayout: number | null;
+  /** Logo del restaurante (null en mandados o si la tienda no tiene imagen). */
+  storeImageUrl: string | null;
+  /** Dirección del punto de recogida. */
+  storeAddress: string | null;
+  /** Zona/ciudad del punto de recogida (null en mandados). */
+  storeZone: string | null;
+  /** Zona/ciudad de entrega (título del destino). */
+  destZone: string | null;
+  /** Envío (delivery) o recibo (pickup). */
+  orderType: "delivery" | "pickup" | null;
   /** Ventana vigente: PENDING_DELIVERY = entrega; ACTIVE = respuesta (14 s). */
   offerExpiresAt: string;
   offerStatus: "pending_delivery" | "active" | null;
@@ -68,6 +86,15 @@ type DriverState = {
   location: { lat: number; lng: number } | null;
   orders: DriverOrder[];
   offer: DriverOffer | null;
+  /** Pedidos pendientes en cola (sin repartidor): recogida + minutos de espera, para la mancha del mapa. */
+  demandSpots?: {
+    id: string;
+    lat: number;
+    lng: number;
+    waitingMinutes?: number;
+    /** Lugar donde se espera al repartidor (ciudad/colonia o negocio). */
+    label?: string | null;
+  }[];
   /** true ⇔ hay orden activa (servicio en curso, independiente de la sesión). */
   inService?: boolean;
   /** true ⇔ sesión de disponibilidad vigente. */

@@ -133,6 +133,38 @@ export function buildNipSenderView(
     };
   }
 
+  // ── RESTAURANTES ──────────────────────────────────────────────────
+  // El código vive en la web/app del cliente (no hay plantilla de WhatsApp que
+  // lo transporte), así que aquí SÍ se le revela: es SU credencial y él se la
+  // dice al repartidor en la puerta. Sin esta rama el cliente de un pedido de
+  // restaurante nunca veía su NIP y la entrega no se podía cerrar con código.
+  // Si el TTL venció se ofrece generar uno nuevo (la regeneración reinicia el
+  // intento y vuelve a dar 24 h).
+  if (String(order.serviceKind ?? "") !== "mandado") {
+    const status = effectiveNipStatus(order, now);
+    const plan = planNipResend(order, now);
+    const expired = status === "expired";
+    return {
+      status,
+      statusLabel: NIP_STATUS_LABELS[status],
+      title: expired ? "El código de entrega expiró" : "Tu código de entrega",
+      message: expired
+        ? "Genera un código nuevo: el anterior ya no sirve y el repartidor no podría cerrar la entrega."
+        : "Díselo al repartidor cuando esté en tu puerta. Sin este código no puede cerrar la entrega.",
+      channel: "sender",
+      showPinToSender: !expired && status !== "verified",
+      canResend: false,
+      canRegenerate: expired && plan.ok && plan.action === "regenerate",
+      resendCooldownSeconds: 0,
+      regenCooldownSeconds: remainingSeconds(order.deliveryPinRegenCooldownUntil, now),
+      regenLimitReached: expired && !plan.ok && plan.reason === "regen_limit",
+      fallbackToSender: false,
+      senderResponsibilityNote: expired
+        ? undefined
+        : "Compártelo únicamente con el repartidor al momento de la entrega.",
+    };
+  }
+
   // Canal EFECTIVO (endurecimiento B): `nipDeliveryChannel` persistido decide;
   // órdenes legadas sin el campo → el responsable (`mandadoNipRecipient`); sin
   // ambos → sender (comportamiento actual). `none` cae al responsable/legado:

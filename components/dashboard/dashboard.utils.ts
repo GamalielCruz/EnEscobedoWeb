@@ -114,23 +114,47 @@ export function getOrderQuickActions(order: DashboardOrder): OrderQuickAction[] 
   }
 
   const actions: OrderQuickAction[] = [];
-
-  if (order.deliveryMethod !== "home_delivery") {
-    if (["pending", "pending_pickup", "processing", "paid"].includes(order.status)) {
-      actions.push({ label: "Orden lista", status: "ready_for_pickup", variant: "primary" });
-    }
-  } else {
-    if (order.status === "pending") {
-      actions.push({ label: "Preparando", status: "processing", variant: "primary" });
-    }
-
-    if (order.status === "processing") {
-      actions.push({ label: "En camino", status: "shipped", variant: "primary" });
-    }
-  }
+  const isDelivery = order.deliveryMethod === "home_delivery";
+  // Pedidos aceptados pero sin preparación iniciada (incluye prepagados, cuyo
+  // estado legacy es "paid" o "pending_delivery", no "pending").
+  const notStarted = ["pending", "pending_delivery", "pending_pickup", "paid"].includes(
+    order.status
+  );
+  const preparationStarted =
+    order.preparationStatus === "in_preparation" || order.preparationStatus === "completed";
 
   if (order.status === "ready_for_pickup") {
     actions.push({ label: "Marcar como recogido", status: "picked_up", variant: "primary" });
+  } else if (order.status === "processing") {
+    if (isDelivery) {
+      actions.push({ label: "En camino", status: "shipped", variant: "primary" });
+    } else {
+      actions.push({ label: "Orden lista", status: "ready_for_pickup", variant: "primary" });
+    }
+  } else if (order.status === "shipped" && !preparationStarted) {
+    // El despacho ya asignó repartidor y el pedido figura "En camino" antes de
+    // que el comercio marcara la preparación: se permite marcarla sin mover el
+    // estado del pedido (eso sacaría la orden del app del repartidor).
+    actions.push({ label: "Preparando", status: "preparing", variant: "secondary" });
+  } else if (notStarted) {
+    actions.push({
+      label: "Preparando",
+      status: "processing",
+      variant: isDelivery ? "primary" : "secondary",
+    });
+    if (!isDelivery) {
+      actions.push({ label: "Orden lista", status: "ready_for_pickup", variant: "primary" });
+    }
+  }
+
+  // Ya se marcó "Preparando": el siguiente paso del comercio es avisar que
+  // está listo, sin mover el estado del pedido (el repartidor conserva la orden).
+  if (isDelivery && preparationStarted && order.preparationStatus !== "completed") {
+    actions.unshift({
+      label: "Pedido listo",
+      status: "ready",
+      variant: order.status === "processing" ? "secondary" : "primary",
+    });
   }
 
   actions.push({ label: "Cancelar", status: "cancelled", variant: "destructive" });

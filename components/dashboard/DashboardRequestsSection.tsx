@@ -64,7 +64,7 @@ export function DashboardRequestsSection({
       <DashboardPanel tone="subtle">
         <DashboardPanelBody className="flex flex-col gap-3 py-3 md:flex-row md:items-center md:justify-between">
           <div>
-            <p className="text-sm font-semibold text-gray-950">Flujo de solicitudes</p>
+            <p className="text-sm font-black uppercase tracking-wide text-[#09193B]">Flujo de solicitudes</p>
             <p className="mt-1 text-sm text-gray-600">
               Consulta cambios enviados, revisa aprobaciones y detecta rechazos sin cambiar de vista.
             </p>

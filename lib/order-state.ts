@@ -35,6 +35,16 @@ export type SettlementStatusValue =
   | "cancelled"
   | "refunded";
 
+// next-sanity (Visual Editing) llega a guardar los estados con caracteres
+// invisibles "stega" pegados ("shipped\u200B\u200C..."). Sin limpiarlos, las
+// comparaciones fallan y el estado legacy se recalcula mal.
+const INVISIBLE_STEGA_CHARS = /[\u200B-\u200F\u2028-\u202F\u2060-\u206F\uFEFF]/g;
+
+export function normalizeStateValue(value?: string | null): string {
+  if (!value) return "";
+  return value.replace(INVISIBLE_STEGA_CHARS, "").trim();
+}
+
 export function isOrderDispatchable(input: {
   status?: string;
   orderStatus?: string;
@@ -50,9 +60,9 @@ export function isOrderDispatchable(input: {
   const invalidPaymentStatuses = new Set(["failed", "expired", "refunded", "requires_refund"]);
 
   return (
-    !terminalLegacyStatuses.has(input.status ?? "") &&
-    !terminalOrderStatuses.has(input.orderStatus ?? "") &&
-    !invalidPaymentStatuses.has(input.paymentStatus ?? "")
+    !terminalLegacyStatuses.has(normalizeStateValue(input.status)) &&
+    !terminalOrderStatuses.has(normalizeStateValue(input.orderStatus)) &&
+    !invalidPaymentStatuses.has(normalizeStateValue(input.paymentStatus))
   );
 }
 
@@ -62,7 +72,10 @@ export function buildLegacyStatus(input: {
   paymentStatus: PaymentStatusValue;
   paymentMethod?: string;
 }) {
-  const { orderType, orderStatus, paymentStatus, paymentMethod } = input;
+  const { orderType } = input;
+  const orderStatus = normalizeStateValue(input.orderStatus) as OrderStatusValue;
+  const paymentStatus = normalizeStateValue(input.paymentStatus) as PaymentStatusValue;
+  const paymentMethod = normalizeStateValue(input.paymentMethod);
 
   if (orderStatus === "cancelled") return "cancelled";
   if (paymentStatus === "failed") return "failed";

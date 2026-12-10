@@ -10,14 +10,13 @@ import { SignInButton, useAuth, useUser } from "@clerk/nextjs";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, useRef, useMemo, useCallback } from "react";
 import { useHydration } from "@/hooks/useHydration";
-import { Store, CreditCard, Banknote, MapPin, X, Loader2, RefreshCw, Pencil } from "lucide-react";
+import { Store, CreditCard, Banknote, MapPin, X, Loader2, RefreshCw, Pencil, AlertCircle, Phone } from "lucide-react";
 import ModernDeliveryFlow from '@/components/ModernDeliveryFlow';
 import { getStoreOperationalState, getStoreServiceTiming } from "@/lib/storeOperationalState";
 import {
   customerAddressStorageKey,
   normalizeCustomerAddress,
   parseCustomerAddress,
-  restoreCustomerAddress,
 } from "@/lib/customer-address";
 import type { FulfillmentSelection } from "@/lib/fulfillment-schedule";
 import { calculateOrderTotal, PLATFORM_SERVICE_FEE_MXN } from "@/lib/platform-service-fee";
@@ -45,6 +44,83 @@ function MotoIcon({ className }: { className?: string }) {
       <path d="M7.5 14h5l4-4H6m1.5 4l4-4" />
       <path d="M13 6h2l1.5 3l2 4" />
     </svg>
+  );
+}
+
+/** Encabezado de los campos de teléfono: icono en bloque navy y título
+ *  tipográfico, en vez del emoji suelto. */
+function PhoneHeading({ children }: { children: string }) {
+  return (
+    <div className="flex items-center gap-2.5">
+      <span className="flex h-8 w-8 shrink-0 items-center justify-center bg-[#09193B] text-white">
+        <Phone className="h-4 w-4" aria-hidden />
+      </span>
+      <p className="text-sm font-black text-[#09193B]">{children}</p>
+    </div>
+  );
+}
+
+/** Campo de WhatsApp: prefijo +52 en bloque navy y número tipográfico, con el
+ *  mismo lenguaje recto que el resto del checkout. */
+function PhoneField({
+  id,
+  value,
+  placeholder,
+  onChange,
+  onClear,
+  disabled,
+}: {
+  id?: string;
+  value: string;
+  placeholder: string;
+  onChange: (value: string) => void;
+  onClear?: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <div className="flex items-stretch border-2 border-gray-200 bg-white transition-colors focus-within:border-[#09193B]">
+      <span className="flex select-none items-center border-r-2 border-gray-200 bg-gray-50 px-3 text-sm font-black text-[#09193B]">
+        +52
+      </span>
+      <input
+        id={id}
+        type="tel"
+        inputMode="numeric"
+        autoComplete="tel-national"
+        maxLength={10}
+        placeholder={placeholder}
+        value={value}
+        onChange={(event) =>
+          onChange(event.target.value.replace(/\D/g, "").slice(0, 10))
+        }
+        disabled={disabled}
+        className="min-w-0 flex-1 bg-transparent px-3 py-3 text-sm font-bold tracking-wide text-[#09193B] placeholder:font-medium placeholder:text-gray-400 focus:outline-none disabled:opacity-50"
+      />
+      {onClear && value.replace(/\D/g, "").length > 0 && (
+        <button
+          type="button"
+          onClick={onClear}
+          className="px-3 text-gray-400 transition-colors hover:text-gray-600"
+          aria-label="Limpiar"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Alerta de error del checkout: mismo lenguaje que las tarjetas del flujo
+ *  (borde recto, icono en rojo de marca, texto navy). */
+function CheckoutError({ children }: { children: string }) {
+  return (
+    <div
+      role="alert"
+      className="mt-2 flex items-start gap-2 border-2 border-[#EB1902] bg-red-50 px-3 py-2.5 text-sm font-semibold text-[#09193B]"
+    >
+      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#EB1902]" aria-hidden />
+      <span>{children}</span>
+    </div>
   );
 }
 
@@ -165,6 +241,8 @@ function BasketPage() {
   const [showPickupPhoneForm, setShowPickupPhoneForm] = useState(false);
   const [pickupPhone, setPickupPhone] = useState("");
   const [pickupError, setPickupError] = useState("");
+  const [codPhoneError, setCodPhoneError] = useState("");
+  const [pickupPhoneError, setPickupPhoneError] = useState("");
   const [cardError, setCardError] = useState("");
   const [clientSecret, setClientSecret] = useState<string | null>(null);
   const [showCardPhoneForm, setShowCardPhoneForm] = useState(false);
@@ -300,11 +378,10 @@ function BasketPage() {
       return;
     }
     setIsClient(true);
-    const storedAddressValue = user?.id
-      ? localStorage.getItem(customerAddressStorageKey(user.id))
-      : null;
-    
-    // Verificar si hay una tienda guardada
+
+    // Verificar si hay una tienda guardada. Solo se usa como referencia para
+    // los datos de la sucursal: la dirección de entrega NO se hereda entre
+    // pedidos, porque cada carrito nuevo debe elegir a dónde se envía.
     const checkStoreSaved = () => {
       const savedStore = localStorage.getItem('clickCollectStore');
       if (savedStore) {
@@ -312,14 +389,12 @@ function BasketPage() {
           const storeData = JSON.parse(savedStore);
           setHasStoreSaved(true);
           setSavedStoreInfo(storeData);
-          setCustomerAddress(restoreCustomerAddress(storedAddressValue, storeData.customerAddress));
         } catch {
           localStorage.removeItem('clickCollectStore');
         }
       } else {
         setHasStoreSaved(false);
         setSavedStoreInfo(null);
-        setCustomerAddress(parseCustomerAddress(storedAddressValue));
       }
     };
     
@@ -358,27 +433,20 @@ function BasketPage() {
   const platformServiceFee = storeServiceTypes?.commercial?.serviceFee ?? PLATFORM_SERVICE_FEE_MXN;
   const onlinePaymentsEnabled = storeServiceTypes?.commercial?.onlinePaymentsEnabled !== false;
   useEffect(() => {
-    // Si hay un store guardado en localStorage, cargarlo
+    // La entrega arranca en blanco en cada pedido: ni dirección, ni sucursal,
+    // ni costo heredados del checkout anterior. El paso 2 ofrece la libreta de
+    // direcciones para elegir una (o confirmar una nueva).
     const saved = localStorage.getItem('clickCollectStore');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (parsed.storeId && cartStoreId && parsed.storeId !== cartStoreId) return;
-        const storedAddressValue =
-          user?.id
-            ? localStorage.getItem(customerAddressStorageKey(user.id))
-            : null;
-        const restoredAddress = restoreCustomerAddress(storedAddressValue, parsed.customerAddress);
-        setSelectedStore(restoredAddress || parsed.deliveryMethod === "pickup" ? parsed : null);
-        setCustomerAddress(restoredAddress);
-        setShippingCost(parsed.shippingCost ?? null);
-        setHasStoreSaved(true);
-        setSavedStoreInfo(parsed);
-      } catch (e) {
-        // ignore
-      }
+    if (!saved) return;
+    try {
+      const parsed = JSON.parse(saved);
+      if (parsed.storeId && cartStoreId && parsed.storeId !== cartStoreId) return;
+      setHasStoreSaved(true);
+      setSavedStoreInfo(parsed);
+    } catch (e) {
+      // ignore
     }
-  }, [cartStoreId, user?.id]);
+  }, [cartStoreId]);
 
   useEffect(() => {
     if (!cartStoreId) {
@@ -661,15 +729,21 @@ function BasketPage() {
   const deliveryReadyForPayment = Boolean(
     serviceType === "delivery" && customerAddress && selectedStore && shippingCost !== null
   );
-  // Solo avanza cuando la entrega se completa en esta visita (o al cambiar de
-  // dirección), no al volver a revisar el paso 2 con datos ya listos.
-  const autoPaymentRef = useRef(deliveryReadyForPayment);
+  // Solo avanza cuando la entrega se completa estando ya en el paso 2. Si la
+  // dirección y el costo vienen restaurados de una compra anterior, el paso se
+  // muestra para revisarlo en lugar de saltar al pago como si ya estuviera
+  // confirmado en este pedido.
+  const autoPaymentRef = useRef(false);
   useEffect(() => {
     if (!deliveryReadyForPayment || changingAddress) {
       autoPaymentRef.current = false;
       return;
     }
-    if (step !== 2 || autoPaymentRef.current) return;
+    if (step !== 2) {
+      autoPaymentRef.current = true;
+      return;
+    }
+    if (autoPaymentRef.current) return;
     autoPaymentRef.current = true;
     setStepPreview(null);
     setStep(3);
@@ -736,6 +810,8 @@ function BasketPage() {
     const digitsOnly = phoneToUse.replace(/\D/g, "");
 
     if (digitsOnly.length < 10) {
+      // El aviso vive junto al campo: asegúrate de que esté visible.
+      setShowCardPhoneForm(true);
       setCardPhoneError("Ingresa un número de teléfono válido de 10 dígitos");
       return;
     }
@@ -839,6 +915,7 @@ function BasketPage() {
 
   const handleCashOnDeliveryStart = (forceEdit = false) => {
     setCodError("");
+    setCodPhoneError("");
     setCashOnDeliveryPhone((prev) => prev || clerkPhone || user?.primaryPhoneNumber?.phoneNumber || "");
     setShowCodPhoneForm(forceEdit || !hasPhoneAndConsent);
   };
@@ -882,7 +959,7 @@ function BasketPage() {
     const resolvedCodPhone = showCodPhoneForm ? cashOnDeliveryPhone.trim() : (clerkPhone || cashOnDeliveryPhone).trim();
 
     if (!resolvedCodPhone) {
-      setCodError("Ingresa tu número de teléfono");
+      setCodPhoneError("Ingresa tu número de teléfono");
       return;
     }
 
@@ -981,6 +1058,7 @@ function BasketPage() {
 
   const handlePickupStart = (forceEdit = false) => {
     setPickupError("");
+    setPickupPhoneError("");
     setPickupPhone((prev) => prev || clerkPhone || user?.primaryPhoneNumber?.phoneNumber || "");
     setShowPickupPhoneForm(forceEdit || !hasPhoneAndConsent);
   };
@@ -1013,7 +1091,7 @@ function BasketPage() {
 
     const resolvedPickupPhone = hasPhoneAndConsent && !showPickupPhoneForm ? clerkPhone : pickupPhone.trim();
     if (!resolvedPickupPhone) {
-      setPickupError("Ingresa tu número de teléfono");
+      setPickupPhoneError("Ingresa tu número de teléfono");
       return;
     }
 
@@ -1274,6 +1352,8 @@ function BasketPage() {
     setCodError("");
     setPickupError("");
     setCardPhoneError("");
+    setCodPhoneError("");
+    setPickupPhoneError("");
   };
 
   // Elegir servicio desde el carrito. Si el servicio no cambia, conserva el
@@ -1766,11 +1846,9 @@ function BasketPage() {
         {/* ── PASO 3 · PAGO ────────────────────────────────────────────── */}
         {currentStep === 3 && stepReady && serviceType && (
           <div className="space-y-3 pb-24 lg:pb-0">
-            <div className={clientSecret ? "" : "border-2 border-gray-200 bg-white p-4 sm:p-5"}>
-              {!clientSecret && (
-                <h2 className="mb-4 text-base font-black text-[#09193B]">Método de pago</h2>
-              )}
-
+            {/* Sin marco exterior: teléfono, notas y resumen ya son tarjetas
+                propias. Un contenedor alrededor solo duplicaba bordes. */}
+            <div>
               {clientSecret ? (
                 <div className="space-y-3">
                   <div
@@ -1796,8 +1874,8 @@ function BasketPage() {
                       {hasPhoneAndConsent && !editingPhone ? (
                         <div className="flex items-center justify-between border-2 border-emerald-200 bg-emerald-50 px-4 py-3">
                           <div className="flex items-center gap-3">
-                            <div className="flex h-9 w-9 items-center justify-center bg-emerald-100 text-lg">
-                              📱
+                            <div className="flex h-9 w-9 items-center justify-center bg-emerald-100">
+                              <Phone className="h-4 w-4 text-emerald-700" aria-hidden />
                             </div>
                             <div>
                               <p className="text-xs font-medium text-emerald-700">
@@ -1824,45 +1902,28 @@ function BasketPage() {
                         </div>
                       ) : (
                         <div className="space-y-3 border-2 border-gray-200 bg-white p-4">
-                          <p className="text-sm font-semibold text-gray-800">
+                          <PhoneHeading>
                             {editingPhone
                               ? "Actualiza tu número de WhatsApp"
-                              : "Número para notificaciones de WhatsApp"}
-                          </p>
+                              : "Teléfono de WhatsApp"}
+                          </PhoneHeading>
 
-                          <div className="flex items-center gap-2 rounded-lg border-2 border-gray-200 bg-gray-50 px-3 py-2.5 transition-all focus-within:border-[#EB1902] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#EB1902]/20">
-                            <span className="select-none whitespace-nowrap text-sm font-semibold text-gray-600">
-                              🇲🇽 +52
-                            </span>
-                            <div className="mx-1 h-4 w-px bg-gray-300" />
-                            <input
-                              type="tel"
-                              inputMode="numeric"
-                              autoComplete="tel-national"
-                              maxLength={10}
-                              placeholder="1234567890"
-                              value={cardPhone}
-                              onChange={(e) => {
-                                setCardPhone(e.target.value.replace(/\D/g, "").slice(0, 10));
-                                if (cardPhoneError) setCardPhoneError("");
-                              }}
-                              disabled={isLoading}
-                              className="flex-1 bg-transparent text-sm font-medium text-gray-900 placeholder:text-gray-400 focus:outline-none disabled:opacity-50"
-                            />
-                            {cardPhone.replace(/\D/g, "").length > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setCardPhone("");
-                                  setCardPhoneError("");
-                                }}
-                                className="ml-1 text-gray-400 transition-colors hover:text-gray-600"
-                                aria-label="Limpiar"
-                              >
-                                <X className="h-4 w-4" />
-                              </button>
-                            )}
-                          </div>
+                          <PhoneField
+                            value={cardPhone}
+                            placeholder="1234567890"
+                            onChange={(value) => {
+                              setCardPhone(value);
+                              if (cardPhoneError) setCardPhoneError("");
+                            }}
+                            onClear={() => {
+                              setCardPhone("");
+                              setCardPhoneError("");
+                            }}
+                            disabled={isLoading}
+                          />
+                          {cardPhoneError && (
+                            <CheckoutError>{cardPhoneError}</CheckoutError>
+                          )}
 
                           <label className="group flex cursor-pointer items-start gap-2.5">
                             <input
@@ -1903,53 +1964,47 @@ function BasketPage() {
                       {serviceType === "delivery" ? (
                         <>
                           {hasPhoneAndConsent && !showCodPhoneForm ? (
-                            <div className="flex items-center justify-between border-2 border-gray-200 bg-gray-50 px-4 py-2.5">
-                              <div className="flex items-center gap-2 text-xs text-gray-600">
-                                📱{" "}
-                                <span className="font-medium">
-                                  +52 {clerkPhone.slice(0, 3)} {clerkPhone.slice(3, 6)}{" "}
-                                  {clerkPhone.slice(6)}
-                                </span>
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-gray-200 bg-white px-4 py-3">
+                              <div className="flex min-w-0 items-center gap-2.5">
+                                <Phone className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden />
+                                <div className="min-w-0">
+                                  <p className="text-[11px] font-black uppercase tracking-wide text-gray-500">
+                                    WhatsApp
+                                  </p>
+                                  <p className="text-sm font-bold tracking-wide text-[#09193B]">
+                                    +52 {clerkPhone.slice(0, 3)} {clerkPhone.slice(3, 6)}{" "}
+                                    {clerkPhone.slice(6)}
+                                  </p>
+                                </div>
                               </div>
                               <button
                                 type="button"
                                 onClick={() => {
                                   setCodError("");
+                                  setCodPhoneError("");
                                   setCashOnDeliveryPhone(clerkPhone);
                                   setShowCodPhoneForm(true);
                                 }}
-                                className="text-xs font-semibold text-gray-500 underline underline-offset-2 transition-colors hover:text-gray-800"
+                                className="shrink-0 text-xs font-black uppercase tracking-wide text-[#09193B] underline underline-offset-4 transition-colors hover:text-[#EB1902]"
                               >
                                 Cambiar
                               </button>
                             </div>
                           ) : (
                             <div className="space-y-3 border-2 border-gray-200 bg-white p-4">
-                              <p className="text-sm font-semibold text-gray-800">
-                                📱 Teléfono de contacto
-                              </p>
-                              <div className="flex items-center gap-2 rounded-lg border-2 border-gray-200 bg-gray-50 px-3 py-2.5 transition-all focus-within:border-[#EB1902] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#EB1902]/20">
-                                <span className="select-none whitespace-nowrap text-sm font-semibold text-gray-600">
-                                  🇲🇽 +52
-                                </span>
-                                <div className="mx-1 h-4 w-px bg-gray-300" />
-                                <input
-                                  type="tel"
-                                  inputMode="numeric"
-                                  autoComplete="tel-national"
-                                  maxLength={10}
-                                  placeholder="4421234567"
-                                  value={cashOnDeliveryPhone}
-                                  onChange={(e) => {
-                                    setCashOnDeliveryPhone(
-                                      e.target.value.replace(/\D/g, "").slice(0, 10)
-                                    );
-                                    if (codError) setCodError("");
-                                  }}
-                                  disabled={isLoading}
-                                  className="flex-1 bg-transparent text-sm font-medium text-gray-900 placeholder:text-gray-400 focus:outline-none disabled:opacity-50"
-                                />
-                              </div>
+                              <PhoneHeading>Teléfono de WhatsApp</PhoneHeading>
+                              <PhoneField
+                                value={cashOnDeliveryPhone}
+                                placeholder="4421234567"
+                                onChange={(value) => {
+                                  setCashOnDeliveryPhone(value);
+                                  if (codPhoneError) setCodPhoneError("");
+                                }}
+                                disabled={isLoading}
+                              />
+                              {codPhoneError && (
+                                <CheckoutError>{codPhoneError}</CheckoutError>
+                              )}
                               {showCodPhoneForm && hasPhoneAndConsent && (
                                 <button
                                   type="button"
@@ -1969,51 +2024,47 @@ function BasketPage() {
                       ) : (
                         <>
                           {hasPhoneAndConsent && !showPickupPhoneForm ? (
-                            <div className="flex items-center justify-between border-2 border-gray-200 bg-gray-50 px-4 py-2.5">
-                              <div className="flex items-center gap-2 text-xs text-gray-600">
-                                📱{" "}
-                                <span className="font-medium">
-                                  +52 {clerkPhone.slice(0, 3)} {clerkPhone.slice(3, 6)}{" "}
-                                  {clerkPhone.slice(6)}
-                                </span>
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-gray-200 bg-white px-4 py-3">
+                              <div className="flex min-w-0 items-center gap-2.5">
+                                <Phone className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden />
+                                <div className="min-w-0">
+                                  <p className="text-[11px] font-black uppercase tracking-wide text-gray-500">
+                                    WhatsApp
+                                  </p>
+                                  <p className="text-sm font-bold tracking-wide text-[#09193B]">
+                                    +52 {clerkPhone.slice(0, 3)} {clerkPhone.slice(3, 6)}{" "}
+                                    {clerkPhone.slice(6)}
+                                  </p>
+                                </div>
                               </div>
                               <button
                                 type="button"
                                 onClick={() => {
                                   setPickupError("");
+                                  setPickupPhoneError("");
                                   setPickupPhone(clerkPhone);
                                   setShowPickupPhoneForm(true);
                                 }}
-                                className="text-xs font-semibold text-gray-500 underline underline-offset-2 transition-colors hover:text-gray-800"
+                                className="shrink-0 text-xs font-black uppercase tracking-wide text-[#09193B] underline underline-offset-4 transition-colors hover:text-[#EB1902]"
                               >
                                 Cambiar
                               </button>
                             </div>
                           ) : (
                             <div className="space-y-3 border-2 border-gray-200 bg-white p-4">
-                              <p className="text-sm font-semibold text-gray-800">
-                                📱 Teléfono de contacto
-                              </p>
-                              <div className="flex items-center gap-2 rounded-lg border-2 border-gray-200 bg-gray-50 px-3 py-2.5 transition-all focus-within:border-green-600 focus-within:bg-white focus-within:ring-2 focus-within:ring-green-600/20">
-                                <span className="select-none whitespace-nowrap text-sm font-semibold text-gray-600">
-                                  🇲🇽 +52
-                                </span>
-                                <div className="mx-1 h-4 w-px bg-gray-300" />
-                                <input
-                                  type="tel"
-                                  inputMode="numeric"
-                                  autoComplete="tel-national"
-                                  maxLength={10}
-                                  placeholder="4421234567"
-                                  value={pickupPhone}
-                                  onChange={(e) => {
-                                    setPickupPhone(e.target.value.replace(/\D/g, "").slice(0, 10));
-                                    if (pickupError) setPickupError("");
-                                  }}
-                                  disabled={isLoading}
-                                  className="flex-1 bg-transparent text-sm font-medium text-gray-900 placeholder:text-gray-400 focus:outline-none disabled:opacity-50"
-                                />
-                              </div>
+                              <PhoneHeading>Teléfono de WhatsApp</PhoneHeading>
+                              <PhoneField
+                                value={pickupPhone}
+                                placeholder="4421234567"
+                                onChange={(value) => {
+                                  setPickupPhone(value);
+                                  if (pickupPhoneError) setPickupPhoneError("");
+                                }}
+                                disabled={isLoading}
+                              />
+                              {pickupPhoneError && (
+                                <CheckoutError>{pickupPhoneError}</CheckoutError>
+                              )}
                               {showPickupPhoneForm && hasPhoneAndConsent && (
                                 <button
                                   type="button"
@@ -2088,27 +2139,14 @@ function BasketPage() {
                     </div>
                   </div>
 
-                  {method === "card" && cardPhoneError && (
-                    <p className="mt-2 text-xs font-medium text-[#EB1902]">
-                      ⚠ {cardPhoneError}
-                    </p>
-                  )}
                   {method === "card" && cardError && (
-                    <div className="mt-2 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm font-medium text-[#EB1902]">
-                      <span>{cardError}</span>
-                    </div>
+                    <CheckoutError>{cardError}</CheckoutError>
                   )}
                   {method === "cash" && serviceType === "delivery" && codError && (
-                    <p className="mt-2 flex items-center gap-1 text-sm font-medium text-[#EB1902]">
-                      <span>⚠</span>
-                      {codError}
-                    </p>
+                    <CheckoutError>{codError}</CheckoutError>
                   )}
                   {method === "cash" && serviceType === "pickup" && pickupError && (
-                    <p className="mt-2 flex items-center gap-1 text-sm font-medium text-green-700">
-                      <span>⚠</span>
-                      {pickupError}
-                    </p>
+                    <CheckoutError>{pickupError}</CheckoutError>
                   )}
 
                   {method && (

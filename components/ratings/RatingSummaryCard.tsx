@@ -1,9 +1,5 @@
 import { Star } from "lucide-react";
-import {
-  RATING_ANONYMITY_NOTE,
-  reputationWindowLabel,
-  type ReputationSummary,
-} from "@/lib/order-ratings";
+import { reputationWindowLabel, type ReputationSummary } from "@/lib/order-ratings";
 
 const NAVY = "#09193B";
 const BRAND = "#EB1901";
@@ -80,10 +76,6 @@ export function RatingSummaryCard({
           {reputationWindowLabel(count)}
         </p>
       </div>
-
-      <p className="text-[11px] leading-relaxed text-gray-400">
-        {RATING_ANONYMITY_NOTE}
-      </p>
     </div>
   );
 }

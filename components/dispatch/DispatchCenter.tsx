@@ -263,7 +263,9 @@ export function DispatchCenter() {
       const res = await fetch("/api/admin/dispatch/assign", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "redispatch", orderId: order._id }) });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Error");
-      notify("success", data.info ?? "Algoritmo ejecutado.");
+      // El servidor responde success=false con el motivo cuando no se pudo
+      // ofertar; eso es un aviso, no un éxito.
+      notify(data.success === false ? "error" : "success", data.info ?? "Algoritmo ejecutado.");
       await fetchSnapshot();
     } catch (err) { notify("error", err instanceof Error ? err.message : "Error"); await fetchSnapshot().catch(() => null); }
     finally { setBusy(false); }

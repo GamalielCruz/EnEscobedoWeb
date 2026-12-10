@@ -84,9 +84,17 @@ export function useDashboardData() {
     queryParams: historyQueryParams,
   });
 
+  // Activos de cualquier fecha: siguen pendientes aunque hayan pasado de dia.
+  const activeOrdersHook = useOrderNotifications({
+    storeId: selectedStoreId,
+    enabled: Boolean(selectedStoreId),
+    queryParams: { scope: "active" },
+    notifyOnNewOrders: false,
+  });
+
   const activeOrders = React.useMemo(
-    () => todayOrdersHook.orders.filter((order) => !finalStatuses.includes(order.status)),
-    [todayOrdersHook.orders]
+    () => activeOrdersHook.orders.filter((order) => !finalStatuses.includes(order.status)),
+    [activeOrdersHook.orders]
   );
 
   const metrics = React.useMemo(() => {
@@ -316,8 +324,16 @@ export function useDashboardData() {
 
   const updateOrderStatus = React.useCallback(
     async (orderId: string, orderNumber: string, status: string) => {
-      todayOrdersHook.updateOrderLocally(orderId, { status });
-      historyOrdersHook.updateOrderLocally(orderId, { status });
+      // "preparing"/"ready" no cambian el estado del pedido: solo la preparación.
+      const optimistic =
+        status === "preparing"
+          ? { preparationStatus: "in_preparation" }
+          : status === "ready"
+            ? { preparationStatus: "completed" }
+            : { status };
+      todayOrdersHook.updateOrderLocally(orderId, optimistic);
+      historyOrdersHook.updateOrderLocally(orderId, optimistic);
+      activeOrdersHook.updateOrderLocally(orderId, optimistic);
 
       const response = await fetch("/api/dashboard/store-orders", {
         method: "PATCH",
@@ -326,14 +342,16 @@ export function useDashboardData() {
       });
 
       if (!response.ok) {
+        await activeOrdersHook.refresh();
         await todayOrdersHook.refresh();
         await historyOrdersHook.refresh();
       } else {
+        activeOrdersHook.refresh();
         todayOrdersHook.refresh();
         historyOrdersHook.refresh();
       }
     },
-    [todayOrdersHook, historyOrdersHook]
+    [activeOrdersHook, todayOrdersHook, historyOrdersHook]
   );
 
   const uploadProductImage = React.useCallback(async (file: File) => {
@@ -544,6 +562,8 @@ export function useDashboardData() {
     availableCategories,
     categoryOrdering,
     activeOrders,
+    activeOrdersLoading: activeOrdersHook.isLoading,
+    activeLastUpdate: activeOrdersHook.lastUpdate,
     todayOrders: todayOrdersHook.orders,
     historyOrders: historyOrdersHook.orders,
     todayOrdersLoading: todayOrdersHook.isLoading,
@@ -569,7 +589,7 @@ export function useDashboardData() {
     saveCategoryOrder,
     submitStoreChanges,
     refreshRequests,
-    refreshActiveOrders: todayOrdersHook.refresh,
+    refreshActiveOrders: activeOrdersHook.refresh,
     refreshTodayOrders: todayOrdersHook.refresh,
     refreshHistoryOrders: historyOrdersHook.refresh,
   };

@@ -174,26 +174,162 @@
   }
 }
 
-/* Barra de espera del tracking: indicador INDETERMINADO (no un countdown).
-   Un segmento recorre el carril en bucle continuo, sin implicar que la
-   búsqueda esté "a punto de terminar". Antes era un barra que se agotaba en
-   30 s y volvía a empezar (parecía un temporizador reiniciándose). */
-@keyframes tracking-search-indeterminate {
+/* Barra de espera del tracking: una franja blanca tenue recorre el relleno de
+   izquierda a derecha. Solo comunica actividad sobre el temporizador, sin
+   implicar progreso. El relleno es quien marca el tiempo restante. */
+@keyframes tracking-bar-shine {
   0% {
-    transform: translateX(-110%);
+    transform: translateX(-120%);
   }
   100% {
-    transform: translateX(260%);
+    transform: translateX(320%);
   }
 }
 
-.tracking-search-bar {
-  height: 100%;
-  width: 42%;
-  border-radius: inherit;
-  background-color: var(--color-brand-navy, #09193b);
-  animation: tracking-search-indeterminate 1.6s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+.tracking-bar-shine {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.25), transparent);
+  animation: tracking-bar-shine 2.6s ease-in-out infinite;
   will-change: transform;
+  pointer-events: none;
+}
+
+/* Línea de estado del conductor: una luz recorre las letras de izquierda a
+   derecha (efecto "aurora" de espera). No es un temporizador: el paso no
+   insinúa progreso, solo actividad.
+   Se anima el COLOR, no un degradado recortado al texto: con
+   `background-clip: text` + `color: transparent`, si el navegador no pinta el
+   recorte la línea entera desaparece. Aquí el color base siempre es navy, así
+   el texto es visible aunque la animación falle o esté desactivada. */
+@keyframes drive-status-aurora {
+  0%,
+  58%,
+  100% {
+    color: #09193b;
+  }
+  76% {
+    color: #5b7aa8;
+  }
+}
+
+.drive-status-aurora {
+  color: #09193b;
+  /* Paso lento: es una espera, no un contador. */
+  animation: drive-status-aurora 5.4s ease-in-out infinite;
+}
+
+/* Letras "flotando": vaivén vertical muy suave y continuo. Cada letra recibe
+   su propia duración y fase desde el componente, así no suben al unísono y el
+   conjunto se lee como algo suspendido en el aire. Vive en un span INTERNO
+   porque el transform del rodillo lo maneja framer-motion en el span externo. */
+@keyframes drive-letter-float {
+  0%,
+  100% {
+    transform: translate3d(0, 0.5px, 0);
+  }
+  50% {
+    transform: translate3d(0, -1.7px, 0);
+  }
+}
+
+/* Frases de las tarjetas de tienda. Secuencial y corto: primero la frase sube y
+   se va (0.42 s), luego el texto cambia y la siguiente entra desde abajo
+   (0.42 s). Nunca hay dos frases en la franja. */
+@keyframes store-line-in {
+  0% {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes store-line-out {
+  0% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-100%);
+  }
+}
+
+/* Globo: recorrido corto y periodo largo para que el vaivén se sienta suave,
+   no como un rebote. */
+@keyframes store-letter-float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-1.5px);
+  }
+}
+
+.store-line-in {
+  animation: store-line-in 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.store-line-out {
+  animation: store-line-out 0.42s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+.store-letter-float {
+  animation: store-letter-float 9s ease-in-out infinite;
+}
+
+.drive-letter-float {
+  display: inline-block;
+  /* Período único para TODAS las letras: la diferencia entre ellas es solo el
+     desfase (animation-delay), así el movimiento viaja como una corriente. */
+  animation: drive-letter-float 5.4s ease-in-out infinite;
+  will-change: transform;
+}
+
+/* Aurora del botón "Conectar": es la misma degradación que la línea de
+   espera, pero sobre texto blanco y con un recorrido más lento. */
+@keyframes drive-label-aurora {
+  0%,
+  58%,
+  100% {
+    color: #ffffff;
+  }
+  76% {
+    color: #ffc9c2;
+  }
+}
+
+.drive-label-aurora {
+  color: #ffffff;
+  animation: drive-label-aurora 8.5s ease-in-out infinite;
+}
+
+/* Ping del vector del botón "Conectar": un anillo que nace en el icono y se
+   expande hasta recorrer todo el botón (el `overflow-hidden` del botón lo
+   recorta en sus bordes). */
+@keyframes drive-icon-ping {
+  0% {
+    transform: scale(0.35);
+    opacity: 0.8;
+  }
+  70% {
+    opacity: 0.18;
+  }
+  100% {
+    transform: scale(16);
+    opacity: 0;
+  }
+}
+
+.drive-icon-ping {
+  animation: drive-icon-ping 3.4s cubic-bezier(0.2, 0.6, 0.3, 1) infinite;
 }
 
 .loading-orb {
@@ -212,14 +348,31 @@
   .loading-orb,
   .cart-count-pop,
   .ui-enter,
-  .tracking-search-bar {
+  .tracking-bar-shine,
+  .drive-status-aurora,
+  .drive-letter-float,
+  .store-line-in,
+  .store-line-out,
+  .store-letter-float {
     animation: none;
   }
-  /* Sin animación la barra sigue comunicando espera: nivel fijo + pulso de
-     opacidad desactivado también; el texto "Buscando repartidor" es el
-     estado semántico real (sr-only + aria-live). */
-  .tracking-search-bar {
-    transform: scaleX(0.5);
+  /* Botón de conectar: sin vaivén, sin aurora ni ping; texto blanco sólido. */
+  .drive-letter-float,
+  .drive-label-aurora {
+    animation: none;
+  }
+  .drive-icon-ping {
+    animation: none;
+    opacity: 0;
+  }
+  /* Sin animación la línea queda en navy sólido (el color base de la clase). */
+  .drive-status-aurora {
+    color: #09193b;
+  }
+  /* Sin animación el brillo no aporta nada: se oculta y queda solo el
+     relleno navy que marca el tiempo restante. */
+  .tracking-bar-shine {
+    display: none;
   }
 }
 /* Keep the external Chatwoot launcher above El Menú's fixed mobile actions. */

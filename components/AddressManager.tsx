@@ -16,12 +16,15 @@ export function AddressManager({
   userId,
   onSelect,
   autoOpenForm = false,
+  hideListTitle = false,
 }: {
   userId: string;
   /** Se llama después de marcar una dirección como actual (checkout). */
   onSelect?: (address: CustomerAddress) => void;
   /** Checkout: abre el formulario de alta y sugiere la zona aproximada. */
   autoOpenForm?: boolean;
+  /** El contenedor ya rotula la sección (p. ej. /mi-perfil). */
+  hideListTitle?: boolean;
 }) {
   const { addresses, active, loading, error, choose, save, remove, activate } = useUserAddresses(userId);
   const [editing, setEditing] = useState<CustomerAddress | null | "new">(
@@ -53,7 +56,7 @@ export function AddressManager({
   };
 
   const renderList = () => (
-    <div className="divide-y rounded-xl border">
+    <div className="divide-y divide-gray-200 border-2 border-gray-200">
       {addresses.map((address) => {
         const isActive = active?.id === address.id;
         return (
@@ -69,7 +72,7 @@ export function AddressManager({
             <button
               type="button"
               onClick={() => setEditing(address)}
-              className="rounded-full p-2 text-gray-400 hover:bg-gray-100 hover:text-gray-700"
+              className="p-2 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700"
               aria-label={`Editar ${address.label}`}
             >
               <Pencil className="h-4 w-4" />
@@ -77,7 +80,7 @@ export function AddressManager({
             <button
               type="button"
               onClick={() => void handleRemove(address)}
-              className="rounded-full p-2 text-gray-400 hover:bg-red-50 hover:text-red-600"
+              className="p-2 text-gray-400 transition-colors hover:bg-red-50 hover:text-[#EB1902]"
               aria-label={`Eliminar ${address.label}`}
             >
               <Trash2 className="h-4 w-4" />
@@ -91,7 +94,7 @@ export function AddressManager({
   return (
     <div className="space-y-5">
       {error && (
-        <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+        <p role="alert" className="border-2 border-[#EB1902] bg-[#fff3f0] px-3 py-2 text-xs font-medium text-[#EB1902]">
           {error}
         </p>
       )}
@@ -100,9 +103,9 @@ export function AddressManager({
         <button
           type="button"
           onClick={() => setEditing(editing === "new" ? null : "new")}
-          className="flex w-full items-center gap-3 rounded-xl border border-dashed border-gray-300 p-3 text-sm font-semibold transition hover:border-[#eb1901] hover:bg-rose-50"
+          className="flex w-full items-center gap-3 border-2 border-dashed border-gray-300 bg-white px-3 py-2.5 text-[11px] font-black uppercase tracking-wide text-[#09193B] transition-colors hover:border-[#EB1902] hover:bg-[#fff8f7]"
         >
-          <Plus className="h-5 w-5 text-[#eb1901]" />
+          <Plus className="h-4 w-4 text-[#EB1902]" />
           {editing === "new" ? "Cancelar" : "Agregar dirección"}
         </button>
       )}
@@ -128,11 +131,13 @@ export function AddressManager({
         <Loader2 className="mx-auto my-6 h-5 w-5 animate-spin text-gray-400" />
       ) : (
         <section>
-          <h3 className="mb-2 text-sm font-bold text-gray-900">Mis direcciones</h3>
+          {!hideListTitle && (
+            <h3 className="mb-2 text-sm font-bold text-gray-900">Mis direcciones</h3>
+          )}
           {addresses.length > 0 ? (
             renderList()
           ) : (
-            <p className="rounded-xl border border-dashed p-4 text-center text-xs text-gray-500">
+            <p className="border-2 border-dashed border-gray-300 bg-white p-5 text-center text-xs text-gray-500">
               Aún no has agregado una dirección.
             </p>
           )}
@@ -148,7 +153,7 @@ export function AddressManager({
         <button
           type="button"
           onClick={() => activate(active)}
-          className="w-full rounded-xl border border-[#eb1901]/30 bg-rose-50 px-4 py-2.5 text-sm font-semibold text-[#eb1901]"
+          className="w-full border-2 border-[#EB1902] bg-white px-4 py-2.5 text-[11px] font-black uppercase tracking-wide text-[#EB1902] transition-colors hover:bg-[#fff3f0]"
         >
           Usar “{active.label}” como dirección actual
         </button>

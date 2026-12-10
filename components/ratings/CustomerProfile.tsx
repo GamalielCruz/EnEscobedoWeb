@@ -57,26 +57,29 @@ export function CustomerProfile() {
 
   if (loading && !profile) {
     return (
-      <div className="flex min-h-[40vh] items-center justify-center">
-        <Loader2 className="h-6 w-6 animate-spin text-gray-400" aria-label="Cargando perfil" />
+      <div className="flex items-center gap-3 border-2 border-gray-200 bg-white px-4 py-6">
+        <Loader2 className="h-4 w-4 animate-spin text-gray-400" aria-hidden />
+        <span className="text-sm text-gray-500">Cargando tu reputación…</span>
       </div>
     );
   }
 
   if (error && !profile) {
     return (
-      <div className="flex min-h-[40vh] flex-col items-center justify-center px-8 text-center">
-        <span className="flex h-16 w-16 items-center justify-center rounded-full bg-red-50 text-red-400">
-          <UserRound className="h-7 w-7" />
-        </span>
-        <p className="mt-5 text-base font-black text-[#09193B]">No pudimos cargar tu perfil</p>
-        <p className="mt-2 max-w-xs text-sm font-medium leading-relaxed text-gray-500">{error}</p>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-dashed border-gray-300 bg-white px-4 py-5">
+        <div className="flex min-w-0 items-start gap-3">
+          <UserRound className="mt-0.5 h-4 w-4 shrink-0 text-gray-400" aria-hidden />
+          <div className="min-w-0">
+            <p className="text-sm font-black text-[#09193B]">No pudimos cargar tu perfil</p>
+            <p className="mt-0.5 text-xs leading-relaxed text-gray-500">{error}</p>
+          </div>
+        </div>
         <button
           type="button"
           onClick={run}
-          className="mt-6 flex items-center gap-2 rounded-xl border-2 border-gray-200 px-6 py-3 text-sm font-black text-[#09193B] transition hover:bg-gray-50"
+          className="flex shrink-0 items-center gap-2 border-2 border-gray-200 px-3 py-2 text-[11px] font-black uppercase tracking-wide text-[#09193B] transition-colors hover:bg-gray-50"
         >
-          <RefreshCw className="h-4 w-4" />
+          <RefreshCw className="h-3.5 w-3.5" aria-hidden />
           Reintentar
         </button>
       </div>
@@ -86,16 +89,10 @@ export function CustomerProfile() {
   if (!profile) return null;
 
   return (
-    <div>
-      <RatingSummaryCard
-        name={profile.name}
-        subtitle="Cliente de ElMenu"
-        summary={profile.summary}
-      />
-      <p className="mt-4 text-[11px] leading-relaxed text-gray-400">
-        Tu promedio se calcula solo con las últimas evaluaciones que los repartidores dejan al
-        completar un pedido. Las evaluaciones son anónimas.
-      </p>
-    </div>
+    <RatingSummaryCard
+      name={profile.name}
+      subtitle="Cliente de ElMenu"
+      summary={profile.summary}
+    />
   );
 }

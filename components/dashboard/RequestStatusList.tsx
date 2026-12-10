@@ -52,12 +52,12 @@ export function RequestStatusList({
             return (
               <div
                 key={item.id}
-                className="relative rounded-xl border border-black/6 bg-[#fafafb] px-4 py-3"
+                className="relative border-2 border-gray-200 bg-[#fafafa] px-4 py-3"
               >
-                <div className="absolute left-4 top-4 h-2 w-2 rounded-full bg-gray-300" />
+                <div className="absolute left-4 top-4 h-2 w-2 bg-[#09193B]" />
                 <div className="ml-5 flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
-                    <p className="text-sm font-semibold text-gray-950">{item.title}</p>
+                    <p className="text-sm font-black text-[#09193B]">{item.title}</p>
                     <p className="mt-0.5 text-[13px] text-gray-600">{item.subtitle}</p>
                   </div>
                   <div className="flex flex-col items-end gap-2">
@@ -77,7 +77,7 @@ export function RequestStatusList({
                 ) : null}
 
                 {item.rejectionReason ? (
-                  <div className="ml-5 mt-3 rounded-lg border border-[#EB1902]/10 bg-[#fff1ef] px-3 py-2 text-sm text-[#850C22]">
+                  <div className="ml-5 mt-3 border-2 border-[#EB1902] bg-[#fff3f0] px-3 py-2 text-sm font-semibold text-[#EB1902]">
                     Motivo de rechazo: {item.rejectionReason}
                   </div>
                 ) : null}

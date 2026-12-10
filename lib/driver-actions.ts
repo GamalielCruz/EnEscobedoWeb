@@ -27,6 +27,7 @@ import {
   dispatchWaitingOrdersForDriver,
 } from "@/lib/delivery-dispatch";
 import { decideOfferAcceptance, isTerminalOfferStatus } from "@/lib/dispatch/offer-lifecycle";
+import { haversineMeters } from "@/lib/dispatch/routing";
 import {
   extractRevisionInfo,
   isRevisionConflict,
@@ -79,6 +80,7 @@ const ORDER_BY_NUMBER_QUERY = `*[_type == "order" && orderNumber == $orderNumber
   offerShownAt,
   mandadoPickupAtDoor,
   mandadoEnRuta,
+  driverPickupCompletedAt,
   mandadoEntregaSegura,
   deliveryPinHash,
   deliveryPinCiphertext,
@@ -118,7 +120,9 @@ const DRIVER_BY_ID_QUERY = `*[_type == "repartidor" && _id == $driverId][0]{
   disponible,
   disponibleHasta,
   estadoDisponibilidad,
-  aceptaNuevasOfertas
+  aceptaNuevasOfertas,
+  ultimaUbicacion,
+  ubicacionesRecientes
 }`;
 
 const ASSIGNED_ORDERS_QUERY = `*[_type == "order" && repartidorAsignado._ref == $driverId && status == "shipped" && orderStatus != "delivered" && orderStatus != "cancelled" && orderStatus != "completed"] | order(orderDate asc){
@@ -135,6 +139,7 @@ const ASSIGNED_ORDERS_QUERY = `*[_type == "order" && repartidorAsignado._ref == 
   "repartidorAsignadoRef": repartidorAsignado._ref,
   mandadoPickupAtDoor,
   mandadoEnRuta,
+  driverPickupCompletedAt,
   mandadoEntregaSegura,
   deliveryVerificationMethod,
   deliveryVerificationStatus,
@@ -154,11 +159,15 @@ const ASSIGNED_ORDERS_QUERY = `*[_type == "order" && repartidorAsignado._ref == 
   mandadoOriginReference,
   mandadoDestinationReference,
   "storeAddress": coalesce(affiliateStore->address.street, mandadoOrigin.label),
+  "storeImageUrl": affiliateStore->image.asset->url,
   "itemsSummary": select(
     defined(products[0]) =>
       products[0...3]{quantity, "name": product->name}.name
     , null),
-  "itemsQuantity": select(defined(products[0]) => products[0].quantity, null)
+  "itemsImageUrls": select(
+    defined(products[0]) => products[0...3].product->image.asset->url
+    , null),
+  "itemsQuantities": select(defined(products[0]) => products[0...3].quantity, null)
 }`;
 
 const OFFER_ORDER_QUERY = `*[_type == "order" && orderNumber == $orderNumber && dispatchStatus == "offered" && defined(offeredTo) && defined(deliveryOfertaExpiresAt) && deliveryOfertaExpiresAt > $now][0]{
@@ -243,6 +252,8 @@ export type OrderDoc = {
   settlementStatus?: string;
   cashCollectedBy?: string;
   totalPrice?: number;
+  /** Parte del pedido que gana el repartidor (NO el total del cliente). */
+  driverPayout?: number;
   fulfillmentTiming?: string;
   repartidorAsignadoRef?: string;
   offeredToRef?: string;
@@ -259,6 +270,12 @@ export type OrderDoc = {
   lastOfferStatus?: string;
   mandadoPickupAtDoor?: boolean;
   mandadoEnRuta?: boolean;
+  /**
+   * Restaurantes: sello del repartidor al confirmar que recogió el pedido en
+   * la tienda (el despacho NO tiene estado de recolección: accepted → at_door).
+   * Es la única fuente para saber que el tramo pendiente es la entrega.
+   */
+  driverPickupCompletedAt?: string;
   mandadoEntregaSegura?: boolean;
   deliveryPinHash?: string;
   deliveryPinCiphertext?: string;
@@ -272,6 +289,8 @@ export type OrderDoc = {
   nipIncidentType?: string;
   storeName?: string;
   destLabel?: string;
+  /** Zona/ciudad de entrega (título del destino en la tarjeta de oferta). */
+  destZone?: string;
   storeLat?: number;
   storeLng?: number;
   destLat?: number;
@@ -283,10 +302,16 @@ export type OrderDoc = {
   mandadoDestinationReference?: string;
   /** Dirección de la tienda/punto de recogida (información secundaria en la UI). */
   storeAddress?: string;
+  /** Zona/ciudad de la tienda (prefijo de la dirección de recogida). */
+  storeZone?: string;
+  /** Logo de la tienda (imagen del documento affiliateStore). */
+  storeImageUrl?: string;
   /** Resumen de productos (nombres, hasta 3) para el destacado "qué recoger". */
   itemsSummary?: string[];
-  /** Cantidad del primer producto (para el destacado "qué recoger"). */
-  itemsQuantity?: number;
+  /** Foto de cada producto del resumen, en el mismo orden (null si no tiene). */
+  itemsImageUrls?: (string | null)[];
+  /** Cantidad de cada producto del resumen, en el mismo orden. */
+  itemsQuantities?: (number | null)[];
   mandadoRecipientPhone?: string;
   mandadoNipRecipient?: string;
   nipDeliveryChannel?: string;
@@ -306,6 +331,9 @@ type DriverDoc = {
   estadoDisponibilidad?: string;
   /** Intención: false = no quiere recibir nuevas ofertas tras su servicio activo. */
   aceptaNuevasOfertas?: boolean;
+  /** Historial corto de posiciones para usar la ubicación más reciente disponible. */
+  ubicacionesRecientes?: Array<{ lat?: number; lng?: number; at?: string }>;
+  ultimaUbicacion?: { lat?: number; lng?: number; reportedAt?: string } | null;
 };
 
 export type TransitionResult =
@@ -788,10 +816,20 @@ export async function updateDriverLocation(
   if (!driver) return { ok: false, error: "Repartidor no encontrado." };
 
   try {
+    const now = new Date().toISOString();
+    // Se conserva un historial corto junto con la última posición reportada
+    // para que el seguimiento pueda usar el dato más reciente disponible.
+    // 60 muestras bastan con el reporte cada ~10 s.
+    const history = [
+      ...(driver.ubicacionesRecientes ?? []),
+      { lat, lng, at: now },
+    ].slice(-60);
+
     await backendClient
       .patch(driver._id)
       .set({
-        ultimaUbicacion: { lat, lng, reportedAt: new Date().toISOString() },
+        ultimaUbicacion: { lat, lng, reportedAt: now },
+        ubicacionesRecientes: history,
       })
       .commit();
 
@@ -881,10 +919,34 @@ export async function acceptDriverOffer(
 
   // ── Side effects (matching webhook exactly) ──
 
-  // 0. Sellar el estado terminal de la oferta (best-effort)
+  // 0. Sellar el estado terminal de la oferta (best-effort). También se anota
+  // la distancia inicial al comercio: el cliente ve el tramo pintarse cuando
+  // el repartidor se acerca, y sin referencia no hay contra qué medir.
+  const startDistanceKm = (() => {
+    const from = driver?.ultimaUbicacion;
+    if (
+      !from ||
+      typeof from.lat !== "number" ||
+      typeof from.lng !== "number" ||
+      typeof order.storeLat !== "number" ||
+      typeof order.storeLng !== "number"
+    ) {
+      return null;
+    }
+    const meters = haversineMeters(
+      { lat: from.lat, lng: from.lng },
+      { lat: order.storeLat, lng: order.storeLng }
+    );
+    return Math.round((meters / 1000) * 10) / 10;
+  })();
+
   await backendClient
     .patch(order._id)
-    .set({ offerStatus: "accepted", offerAcceptedAt: now })
+    .set({
+      offerStatus: "accepted",
+      offerAcceptedAt: now,
+      ...(startDistanceKm != null ? { driverApproachStartKm: startDistanceKm } : {}),
+    })
     .commit()
     .catch(() => null);
 
@@ -1188,8 +1250,18 @@ export async function markPickupArrival(
 }
 
 /**
- * Mandado: Ya recogí → mandadoEnRuta=true
- * Side effects: Baserow sync, event "en_route"
+ * "Ya recogí": mandado → mandadoEnRuta=true; restaurante → sello del
+ * repartidor (`driverPickupCompletedAt`).
+ *
+ * Restaurantes: el despacho NO tiene estado de recolección (accepted →
+ * at_door), así que se guarda un sello propio con evento "picked_up". Sin él
+ * el pedido seguía mandando al repartidor a la tienda para siempre y no había
+ * forma de pasar al tramo de entrega. Deliberadamente NO se toca orderStatus
+ * ni dispatchStatus: el estado que ve el cliente no cambia (el pedido sigue
+ * en camino) y la disponibilidad del repartidor no se altera.
+ *
+ * Side effects: Baserow sync, event "en_route" (mandado) / "picked_up"
+ * (restaurante).
  */
 export async function markMandadoEnRoute(
   orderNumber: string,
@@ -1197,6 +1269,23 @@ export async function markMandadoEnRoute(
 ): Promise<TransitionResult> {
   const order = await fetchOrderByNumber(orderNumber);
   if (!order) return { ok: false, error: "El pedido no existe." };
+
+  if (String(order.serviceKind ?? "") !== "mandado") {
+    // Idempotente: repetir la confirmación no reescribe el sello.
+    if (order.driverPickupCompletedAt) {
+      return { ok: true, newState: "en_route", dispatchStatus: order.dispatchStatus ?? "" };
+    }
+    return transitionOrder(
+      orderNumber,
+      driverId,
+      (p) =>
+        p.set({
+          driverPickupCompletedAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        }),
+      "picked_up"
+    );
+  }
 
   const currentState = mandadoDriverState(order as Parameters<typeof mandadoDriverState>[0]);
   if (currentState !== "pickup_arrival" && currentState !== "en_route") {

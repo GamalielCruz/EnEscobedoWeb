@@ -219,7 +219,7 @@ export function DashboardProductsSection({
             <Button
               type="button"
               variant="outline"
-              className="h-9 rounded-lg border-black/8 px-3 shadow-none hover:bg-gray-50"
+              className="h-9 rounded-none border-2 border-gray-200 px-3 text-[11px] font-black uppercase tracking-wide text-gray-600 shadow-none hover:border-[#09193B] hover:text-[#09193B]"
               onClick={() => {
                 if (isOrdering) {
                   setDraftIds(isCategoryOrdering ? savedCategoryIds : savedIds);
@@ -234,7 +234,7 @@ export function DashboardProductsSection({
             <Button
               type="button"
               variant="outline"
-              className="h-9 rounded-lg border-black/8 px-3 shadow-none hover:bg-gray-50"
+              className="h-9 rounded-none border-2 border-gray-200 px-3 text-[11px] font-black uppercase tracking-wide text-gray-600 shadow-none hover:border-[#09193B] hover:text-[#09193B]"
               onClick={() => {
                 if (isCategoryOrdering) {
                   setDraftIds(savedCategoryIds);
@@ -249,7 +249,7 @@ export function DashboardProductsSection({
             <Button
               type="button"
               variant="outline"
-              className="h-9 rounded-lg border-black/8 px-3 shadow-none hover:bg-gray-50"
+              className="h-9 rounded-none border-2 border-gray-200 px-3 text-[11px] font-black uppercase tracking-wide text-gray-600 shadow-none hover:border-[#09193B] hover:text-[#09193B]"
               onClick={onRefresh}
               disabled={refreshing || isOrdering}
             >
@@ -258,7 +258,7 @@ export function DashboardProductsSection({
             </Button>
             <Button
               type="button"
-              className="h-9 rounded-lg bg-[#EB1902] px-3 text-white hover:bg-[#850C22]"
+              className="h-9 rounded-none bg-[#EB1902] px-3 text-[11px] font-black uppercase tracking-wide text-white hover:bg-[#c11300]"
               onClick={handleOpenCreate}
               disabled={isOrdering}
             >
@@ -270,7 +270,7 @@ export function DashboardProductsSection({
 
         <DashboardPanelBody className="space-y-4">
           {isCategoryOrdering ? (
-            <div className="rounded-2xl border border-[#20096F]/10 bg-[#f7f7ff] p-3 sm:p-4">
+            <div className="border-2 border-[#09193B]/15 bg-[#f7f8fb] p-3 sm:p-4">
               <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <DashboardStatusPill tone={hasCategoryOrderChanges ? "accent" : "neutral"}>
@@ -281,10 +281,10 @@ export function DashboardProductsSection({
                   </DashboardDescription>
                 </div>
                 <div className="flex gap-2">
-                  <Button type="button" variant="outline" className="rounded-lg border-black/8 bg-white shadow-none" disabled={!hasCategoryOrderChanges || savingOrder} onClick={() => setDraftIds(savedCategoryIds)}>
+                  <Button type="button" variant="outline" className="rounded-none border-2 border-gray-200 bg-white text-[11px] font-black uppercase tracking-wide text-gray-600 shadow-none hover:border-[#09193B] hover:text-[#09193B]" disabled={!hasCategoryOrderChanges || savingOrder} onClick={() => setDraftIds(savedCategoryIds)}>
                     <Undo2 className="h-4 w-4" /> Descartar
                   </Button>
-                  <Button type="button" className="rounded-lg bg-[#20096F] text-white hover:bg-[#180752]" disabled={!hasCategoryOrderChanges || savingOrder} onClick={handleSaveOrder}>
+                  <Button type="button" className="rounded-none bg-[#09193B] text-[11px] font-black uppercase tracking-wide text-white hover:bg-[#060f26]" disabled={!hasCategoryOrderChanges || savingOrder} onClick={handleSaveOrder}>
                     <Save className="h-4 w-4" /> {savingOrder ? "Guardando..." : "Guardar orden"}
                   </Button>
                 </div>
@@ -300,7 +300,7 @@ export function DashboardProductsSection({
           {!isCategoryOrdering ? (
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <p className="text-xs font-medium uppercase tracking-[0.08em] text-gray-500">
+              <p className="text-[11px] font-black uppercase tracking-[0.14em] text-gray-500">
                 {isOrdering ? "Orden para" : "Filtro de categoria"}
               </p>
               <DashboardDescription className="mt-1 text-[13px]">
@@ -314,15 +314,15 @@ export function DashboardProductsSection({
               onValueChange={handleCategoryChange}
               disabled={savingOrder || hasOrderChanges}
             >
-              <SelectTrigger className="h-9 w-full rounded-lg border-black/8 bg-white shadow-none sm:w-[240px]">
+              <SelectTrigger className="h-9 w-full rounded-none border-2 border-gray-200 bg-white text-sm font-bold text-[#09193B] shadow-none focus:ring-0 sm:w-[240px]">
                 <SelectValue placeholder="Selecciona una categoria" />
               </SelectTrigger>
-              <SelectContent className="rounded-xl border-black/8 shadow-[0_10px_28px_rgba(15,23,42,0.08)]">
-                <SelectItem value="all">
+              <SelectContent className="rounded-none border-2 border-gray-200 shadow-none">
+                <SelectItem value="all" className="rounded-none">
                   {isOrdering ? "Todo (orden principal)" : "Todas las categorias"}
                 </SelectItem>
                 {availableCategories.map((category) => (
-                  <SelectItem key={category._id} value={category._id}>
+                  <SelectItem key={category._id} value={category._id} className="rounded-none">
                     {category.title}
                   </SelectItem>
                 ))}
@@ -332,7 +332,7 @@ export function DashboardProductsSection({
           ) : null}
 
           {orderingType === "products" && orderedProducts.length > 0 ? (
-            <div className="rounded-2xl border border-[#20096F]/10 bg-[#f7f7ff] p-3 sm:p-4">
+            <div className="border-2 border-[#09193B]/15 bg-[#f7f8fb] p-3 sm:p-4">
               <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <div className="flex items-center gap-2">
@@ -361,7 +361,7 @@ export function DashboardProductsSection({
                   <Button
                     type="button"
                     variant="outline"
-                    className="rounded-lg border-black/8 bg-white shadow-none"
+                    className="rounded-none border-2 border-gray-200 bg-white text-[11px] font-black uppercase tracking-wide text-gray-600 shadow-none hover:border-[#09193B] hover:text-[#09193B]"
                     disabled={!hasOrderChanges || savingOrder}
                     onClick={() => setDraftIds(savedIds)}
                   >
@@ -370,7 +370,7 @@ export function DashboardProductsSection({
                   </Button>
                   <Button
                     type="button"
-                    className="rounded-lg bg-[#20096F] text-white hover:bg-[#180752]"
+                    className="rounded-none bg-[#09193B] text-[11px] font-black uppercase tracking-wide text-white hover:bg-[#060f26]"
                     disabled={!hasOrderChanges || savingOrder}
                     onClick={handleSaveOrder}
                   >

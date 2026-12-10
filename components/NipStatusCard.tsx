@@ -83,10 +83,17 @@ export function NipStatusCard({
           return;
         }
         const applied = data.action === "regenerate" ? "regenerate" : "resend";
+        // En restaurantes el código no viaja por WhatsApp (`sent: false`): vive
+        // en esta página, así que el mensaje no debe decir "enviado".
+        const sent = data.sent === true;
         setSuccess(
           applied === "regenerate"
-            ? "Nuevo código generado y enviado al canal configurado."
-            : "Código reenviado al canal configurado."
+            ? sent
+              ? "Nuevo código generado y enviado al canal configurado."
+              : "Nuevo código generado. Ya está disponible aquí abajo."
+            : sent
+              ? "Código reenviado al canal configurado."
+              : "Código vigente confirmado. Ya está disponible aquí abajo."
         );
         router.refresh();
       } catch {
@@ -99,7 +106,7 @@ export function NipStatusCard({
   );
 
   return (
-    <div className={`mb-4 rounded-lg border p-4 ${style.border} ${style.bg}`}>
+    <div className={`border-2 p-4 ${style.border} ${style.bg}`}>
       <div className="flex items-start gap-2.5">
         <Lock className={`mt-0.5 h-4 w-4 shrink-0 ${style.icon}`} />
         <div className="min-w-0 flex-1">

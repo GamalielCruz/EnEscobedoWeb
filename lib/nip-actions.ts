@@ -32,6 +32,8 @@ const NIP_ACTION_ORDER_QUERY = `*[_type == "order" && _id == $orderId][0]{
   orderNumber,
   serviceKind,
   mandadoEntregaSegura,
+  deliveryVerificationMethod,
+  deliveryVerificationStatus,
   status,
   orderStatus,
   clerkUserId,
@@ -54,6 +56,8 @@ type NipActionOrder = {
   orderNumber: string;
   serviceKind?: string;
   mandadoEntregaSegura?: boolean;
+  deliveryVerificationMethod?: string;
+  deliveryVerificationStatus?: string;
   status?: string;
   orderStatus?: string;
   clerkUserId?: string;
@@ -97,9 +101,10 @@ function validateNipOrder(
   order: NipActionOrder | null
 ): { ok: true } | { ok: false; error: string } {
   if (!order) return { ok: false, error: "La orden no existe." };
-  if (String(order.serviceKind ?? "") !== "mandado" || order.mandadoEntregaSegura !== true) {
-    return { ok: false, error: "La orden no usa NIP (Entrega segura)." };
-  }
+  // La ÚNICA regla de "esta entrega usa código" (lib/delivery-pin.ts): mandados
+  // con Entrega segura y restaurantes con método pin pendiente. Antes se exigía
+  // mandado aquí, así que el cliente de un restaurante no podía regenerar su
+  // código cuando expiraba y la entrega quedaba bloqueada para siempre.
   if (!orderRequiresDeliveryPin(order)) {
     return { ok: false, error: "La orden no requiere NIP en este momento." };
   }
@@ -114,6 +119,10 @@ async function sendNipToChannel(
   deliveryPin: string,
   idempotencySuffix: string
 ): Promise<{ ok: true; sent: boolean } | { ok: false; error: string }> {
+  // Restaurantes: no hay mensaje de WhatsApp que transporte el código — el
+  // cliente lo ve en /orders (lib/nip-sender-view.ts). No se envía nada y no
+  // es un error.
+  if (String(order.serviceKind ?? "") !== "mandado") return { ok: true, sent: false };
   const channel = String(order.mandadoNipRecipient ?? "") === "recipient" ? "recipient" : "sender";
   if (channel === "recipient") {
     const recipientPhone = normalizeWhatsAppPhone(String(order.mandadoRecipientPhone ?? ""));

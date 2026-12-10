@@ -9,7 +9,6 @@ import {
   type MapboxMapMarker,
 } from "./map/MapboxMap";
 import {
-  MAPBOX_STYLE_LIGHT,
   mapboxForwardGeocode,
   mapboxReverseGeocode,
 } from "@/lib/mapbox";
@@ -85,10 +84,23 @@ const pinIcon = (label?: string) => {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 };
 
+// Punto azul del cliente: ubicación aproximada mientras elige sus puntos.
+// El pulso reutiliza animate-ping (ya presente en la app).
+const userLocationPinHtml = `<div style="position:relative;width:18px;height:18px"><span style="position:absolute;bottom:26px;left:50%;transform:translateX(-50%);white-space:nowrap;background:#ffffff;color:#09193B;font-family:Helvetica,Arial,sans-serif;font-size:9px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;padding:3px 7px;box-shadow:0 2px 10px rgba(15,23,42,0.25)">Tu ubicación</span><span class="animate-ping motion-reduce:animate-none" style="position:absolute;inset:-10px;border-radius:9999px;background:rgba(37,99,235,0.25)"></span><span style="position:absolute;inset:0;border-radius:9999px;background:#2563EB;border:2.5px solid #ffffff;box-shadow:0 1px 6px rgba(15,23,42,0.45)"></span></div>`;
+
 // El mapa llena exactamente su contenedor absoluto (inset-0 del overlay fijo).
-// El estilo (antes un JSON de estilos de Google) ahora es un estilo de Mapbox.
+// Estilo Standard de Mapbox: cartografía más rica (edificios, parques, POIs),
+// porque el light-v11 se veía plano y lavado detrás de la interfaz blanca.
+// Un estilo propio se puede fijar con NEXT_PUBLIC_MAPBOX_MANDADO_STYLE.
 const MAP_STYLE_URL =
-  process.env.NEXT_PUBLIC_MAPBOX_MANDADO_STYLE?.trim() || MAPBOX_STYLE_LIGHT;
+  process.env.NEXT_PUBLIC_MAPBOX_MANDADO_STYLE?.trim() ||
+  "mapbox://styles/mapbox/standard";
+
+// Sin POIs: sus iconos y etiquetas saturados competían con el rojo de la
+// marca, los pines y el punto del cliente. Quedan calles, zonas y edificios.
+const MAP_STYLE_CONFIG = MAP_STYLE_URL.includes("/standard")
+  ? { basemap: { lightPreset: "day", showPointOfInterestLabels: false } }
+  : undefined;
 
 const inputCls =
   "w-full border-2 border-gray-200 bg-white px-3.5 py-3 text-sm font-medium text-[#09193B] placeholder:text-gray-400 transition focus:border-[#09193B] focus:outline-none";
@@ -165,6 +177,9 @@ export default function MandadoMapFlow() {
   const [mapCenter, setMapCenter] = useState(defaultCenter);
   const [mapZoom, setMapZoom] = useState(14);
   const [mapReady, setMapReady] = useState(false);
+  // Posición del cliente (GPS o aproximada por red). Se dibuja como punto azul
+  // y define la vista inicial del mapa.
+  const [userLocation, setUserLocation] = useState<{ lat: number; lng: number } | null>(null);
   const [isGeocoding, setIsGeocoding] = useState(false);
   const [locationDetected, setLocationDetected] = useState(false);
   const [locationError, setLocationError] = useState("");
@@ -177,6 +192,12 @@ export default function MandadoMapFlow() {
   const pickingSheetRef = useRef<HTMLDivElement | null>(null);
   const latestGpsLocation = useRef<{ lat: number; lng: number } | null>(null);
   const pendingGpsRecenter = useRef(false);
+  const pendingUserFocus = useRef(false);
+  // Una vez que el cliente coloca un punto, la ubicación del dispositivo ya
+  // no debe mover la cámara.
+  const pointsChosen = useRef(false);
+  const viewRef = useRef<View>("main");
+  viewRef.current = view;
   const mounted = useRef(true);
   const skipPrediction = useRef(false);
   const fittedRouteKey = useRef<string | null>(null);
@@ -227,6 +248,36 @@ export default function MandadoMapFlow() {
     setMapZoom(zoom);
     mapRef.current?.map?.jumpTo({ center: [position.lng, position.lat], zoom });
   }, []);
+
+  // Vista inicial sobre el cliente. Si el mapa aún no existe se guarda la
+  // intención y se aplica en onLoad (la cámara de Mapbox no sigue props).
+  const focusUserLocation = useCallback(
+    (position: { lat: number; lng: number }, options: { animate?: boolean } = {}) => {
+      setMapCenter(position);
+      setMapZoom(15);
+      const map = mapRef.current?.map;
+      if (!map) {
+        pendingUserFocus.current = true;
+        return;
+      }
+      pendingUserFocus.current = false;
+      if (options.animate && map.loaded()) {
+        map.easeTo({
+          center: [position.lng, position.lat],
+          zoom: 15,
+          duration: 900,
+          essential: true,
+        });
+      } else {
+        map.jumpTo({ center: [position.lng, position.lat], zoom: 15 });
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    pointsChosen.current = Boolean(origin || destination);
+  }, [origin, destination]);
 
   const isPickup = mode === "pickup";
   const originTitle = isPickup ? "¿Dónde recogemos?" : "¿Dónde compramos?";
@@ -436,6 +487,7 @@ export default function MandadoMapFlow() {
         setLocationDetected(true);
         const position = { lat: coords.latitude, lng: coords.longitude };
         latestGpsLocation.current = position;
+        setUserLocation(position);
         void choosePoint(position, undefined, { pan: false });
         centerOnGpsLocation(position);
       },
@@ -447,6 +499,34 @@ export default function MandadoMapFlow() {
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
     );
   }, [centerOnGpsLocation, choosePoint]);
+
+  // ── Ubicación del cliente al entrar ───────────────────────────────
+  // El mapa abre centrado en una vista genérica; en cuanto el navegador
+  // entrega una posición (precisa o aproximada por red) la marcamos y
+  // centramos ahí, salvo que el cliente ya haya elegido un punto.
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !navigator.geolocation) return;
+    let cancelled = false;
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => {
+        if (cancelled || !mounted.current) return;
+        const position = { lat: coords.latitude, lng: coords.longitude };
+        latestGpsLocation.current = position;
+        setUserLocation(position);
+        if (!pointsChosen.current && viewRef.current === "main") {
+          focusUserLocation(position, { animate: true });
+        }
+      },
+      () => {
+        // Sin permiso o sin señal: se conserva la vista por defecto y el
+        // cliente puede ubicarse a mano con el buscador o el mapa.
+      },
+      { enableHighAccuracy: false, timeout: 8000, maximumAge: 10 * 60 * 1000 }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [focusUserLocation]);
 
   // ── Navegación del flujo ──────────────────────────────────────────
   const startPicking = useCallback((target: "origin" | "destination") => {
@@ -780,6 +860,20 @@ export default function MandadoMapFlow() {
     const list: MapboxMapMarker[] = [];
     const draggable = view !== "picking" && !routeOpen;
 
+    // Dónde está el cliente (o su posición aproximada). Queda debajo de los
+    // pines 1 y 2 para no estorbar al elegir los puntos.
+    if (userLocation) {
+      list.push({
+        id: "mandado-user-location",
+        lat: userLocation.lat,
+        lng: userLocation.lng,
+        html: userLocationPinHtml,
+        anchor: "center",
+        zIndex: 5,
+        title: "Tu ubicación aproximada",
+      });
+    }
+
     if (origin) {
       list.push({
         id: "mandado-origin",
@@ -827,7 +921,7 @@ export default function MandadoMapFlow() {
     }
 
     return list;
-  }, [origin, destination, draftAddress, view, routeOpen, pickingFor, movePoint]);
+  }, [userLocation, origin, destination, draftAddress, view, routeOpen, pickingFor, movePoint]);
 
   const mapLines = useMemo<MapboxMapLine[]>(() => {
     if (!origin || !destination || view !== "main") return [];
@@ -855,12 +949,15 @@ export default function MandadoMapFlow() {
           center={mapCenter}
           zoom={mapZoom}
           styleUrl={MAP_STYLE_URL}
+          styleConfig={MAP_STYLE_CONFIG}
           markers={mapMarkers}
           lines={mapLines}
           onLoad={() => {
             setMapReady(true);
             if (pendingGpsRecenter.current && latestGpsLocation.current) {
               centerOnGpsLocation(latestGpsLocation.current);
+            } else if (pendingUserFocus.current && latestGpsLocation.current) {
+              focusUserLocation(latestGpsLocation.current);
             }
           }}
           onClick={(point) => {

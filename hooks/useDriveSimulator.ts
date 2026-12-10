@@ -12,6 +12,12 @@
  * El movimiento NO interpola en línea recta: avanza por la geometría REAL de
  * `roadRoute.path` (la misma que dibuja la Polyline), interpolando suavemente
  * entre puntos consecutivos con requestAnimationFrame.
+ *
+ * El avance sigue un MODELO DE CONDUCCIÓN, no una velocidad constante: el
+ * vehículo arranca desde parado, acelera hasta la velocidad de crucero, levanta
+ * el pie en las curvas cercanas y frena al llegar al punto. Así la cámara de
+ * navegación (heading-up + inclinación) se comporta como en un viaje real y no
+ * como un punto deslizándose sobre una línea.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -35,6 +41,34 @@ export const SIM_BASE_METERS_PER_SECOND = 16;
 const SIM_ARRIVAL_HOLD_MS = 2_600;
 /** La cámara interpola entre posiciones; la UI no necesita actualizarse a 60 fps. */
 const SIM_POSITION_UPDATE_INTERVAL_MS = 100;
+
+// ── Modelo de conducción ────────────────────────────────────────────
+/** Velocidad de crucero (m/s a 1×) ≈ 56 km/h: tráfico urbano normal. */
+const SIM_CRUISE_MPS = 15.5;
+/** Aceleración y frenado del vehículo simulado (m/s²). */
+const SIM_ACCEL_MPS2 = 1.7;
+const SIM_BRAKE_MPS2 = 2.8;
+/** Metros por delante que se miran para detectar una curva. */
+const SIM_CURVE_LOOKAHEAD_M = 55;
+/** Giro (grados) a partir del cual se reduce la velocidad. */
+const SIM_CURVE_START_DEG = 22;
+/** Velocidad mínima en curva cerrada (m/s ≈ 23 km/h). */
+const SIM_CURVE_MIN_MPS = 6.5;
+/** Distancia (m) al punto en la que comienza el frenado final. */
+const SIM_STOP_MARGIN_M = 42;
+/**
+ * Aproximación final (m/s ≈ 5 km/h). La frenada por sí sola hace que la
+ * velocidad objetivo tienda a 0 justo antes del punto: el avance se vuelve
+ * asintótico y la llegada (y con ella el deslizador de confirmación) no se
+ * marcaba nunca. Los últimos metros se recorren a paso de aparcamiento.
+ */
+const SIM_APPROACH_MPS = 1.4;
+/** Metros finales (a 1×) dentro de los que se aplica la aproximación. */
+const SIM_APPROACH_ZONE_M = 12;
+/** Diferencia angular mínima entre dos rumbos (0–180°). */
+function turnDeltaDeg(from: number, to: number): number {
+  return Math.abs(((to - from + 540) % 360) - 180);
+}
 
 const STAGE_LABELS: Record<DriveSimStage, string> = {
   to_pickup: "Camino a recolección",
@@ -66,8 +100,13 @@ export function useDriveSimulator({
   const [stage, setStage] = useState<DriveSimStage>("to_pickup");
   const [running, setRunning] = useState(false);
   const [active, setActive] = useState(false);
-  const [speed, setSpeed] = useState<(typeof SIM_SPEEDS)[number]>(5);
+  // 1× por defecto: el viaje se ve a velocidad de conducción real. Las
+  // multiplicaciones quedan como atajo de pruebas (2×, 5×, 10×).
+  const [speed, setSpeed] = useState<(typeof SIM_SPEEDS)[number]>(1);
   const [simLocation, setSimLocation] = useState<RoutePoint | null>(null);
+  /** Velocidad instantánea del vehículo simulado (m/s, ya con multiplicador). */
+  const [simSpeed, setSimSpeed] = useState(0);
+  const vehicleSpeedRef = useRef(0);
 
   // Heading simulado derivado de la ruta (solo desarrollo): permite validar la
   // cámara de navegación de forma determinista sin depender de la brújula real.
@@ -119,6 +158,12 @@ export function useDriveSimulator({
     setStage(next);
   }, []);
 
+  /** Detiene el vehículo (parado en un punto o al cancelar). */
+  const resetVehicleSpeed = useCallback(() => {
+    vehicleSpeedRef.current = 0;
+    setSimSpeed(0);
+  }, []);
+
   const scheduleHold = useCallback(
     (next: DriveSimStage) => {
       if (holdTimerRef.current !== null) clearTimeout(holdTimerRef.current);
@@ -159,6 +204,7 @@ export function useDriveSimulator({
       routeLengthRef.current = { route: legRoute, total: pathLengthMeters(legRoute.path) };
     }
     const total = routeLengthRef.current.total;
+    const path = legRoute.path;
     if (total <= 0) return;
 
     let rafId = 0;
@@ -173,20 +219,69 @@ export function useDriveSimulator({
 
       if (!runningRef.current || !routeRef.current) return;
 
+      // ── Modelo de conducción ──────────────────────────────────
+      // 1. Velocidad objetivo: crucero, reducida si hay una curva por delante
+      //    y frenada progresiva al acercarse al punto de la etapa.
+      const scale = Math.max(1, speedRef.current);
+      const remaining = Math.max(0, total - progressRef.current);
+      const headingHere = headingAlongPath(path, progressRef.current);
+      const headingAhead = headingAlongPath(
+        path,
+        Math.min(total, progressRef.current + SIM_CURVE_LOOKAHEAD_M)
+      );
+      const curveDeg =
+        headingHere != null && headingAhead != null
+          ? turnDeltaDeg(headingHere, headingAhead)
+          : 0;
+
+      let targetSpeed = SIM_CRUISE_MPS;
+      if (curveDeg > SIM_CURVE_START_DEG) {
+        const ratio = Math.min(1, (curveDeg - SIM_CURVE_START_DEG) / 90);
+        targetSpeed = Math.max(SIM_CURVE_MIN_MPS, SIM_CRUISE_MPS * (1 - 0.72 * ratio));
+      }
+      // La frenada se mide en segundos de recorrido: con multiplicador alto el
+      // vehículo cubre más metros por frame, así que necesita más antelación.
+      const brakeMeters = remaining / scale;
+      if (brakeMeters < SIM_STOP_MARGIN_M) {
+        targetSpeed = Math.min(
+          targetSpeed,
+          Math.sqrt(2 * SIM_BRAKE_MPS2 * Math.max(0, brakeMeters - 2))
+        );
+      }
+      // Aproximación final: nunca se llega con la velocidad ya en 0 (el
+      // avance quedaría varado a unos metros y la etapa no avanzaría a "en el
+      // punto"). Se sostiene un paso de aparcamiento hasta tocar el punto.
+      if (remaining <= Math.max(SIM_APPROACH_ZONE_M, SIM_APPROACH_ZONE_M * scale)) {
+        targetSpeed = Math.max(targetSpeed, SIM_APPROACH_MPS);
+      }
+
+      // 2. Integración con aceleración/frenado limitados (nunca un salto de
+      //    velocidad: el arranque y la llegada se sienten como un coche).
+      const currentSpeed = vehicleSpeedRef.current;
+      const steppedSpeed =
+        targetSpeed > currentSpeed
+          ? Math.min(targetSpeed, currentSpeed + SIM_ACCEL_MPS2 * dt)
+          : Math.max(targetSpeed, currentSpeed - SIM_BRAKE_MPS2 * dt);
+      vehicleSpeedRef.current = steppedSpeed;
+
       progressRef.current = Math.min(
         total,
-        progressRef.current + dt * SIM_BASE_METERS_PER_SECOND * speedRef.current
+        progressRef.current + dt * steppedSpeed * speedRef.current
       );
+      // Los últimos metros se cierran de golpe para poder marcar la llegada
+      // (la frenada ya dejó el vehículo casi parado).
+      if (total - progressRef.current <= 2) progressRef.current = total;
 
       if (
         lastEmittedPosRef.current === null ||
         ts - lastPositionUpdateTs >= SIM_POSITION_UPDATE_INTERVAL_MS ||
         progressRef.current >= total
       ) {
-        const next = pointAtDistance(routeRef.current.path, progressRef.current);
+        const next = pointAtDistance(path, progressRef.current);
         lastPositionUpdateTs = ts;
         lastEmittedPosRef.current = next;
         setSimLocation(next);
+        setSimSpeed(steppedSpeed * speedRef.current);
         // Heading derivado de la ruta: headingAlongPath da el rumbo del tramo
         // actual en la posición simulada. Solo disponible cuando hay ruta.
         if (routeRef.current?.path && routeRef.current.path.length >= 2) {
@@ -211,13 +306,19 @@ export function useDriveSimulator({
         const s = stageRef.current;
         if (s === "to_pickup" && !arrivalHandledRef.current) {
           arrivalHandledRef.current = true;
+          resetVehicleSpeed();
           goToStage("at_pickup", false);
-          scheduleHold("to_delivery");
+          // Se FUSIONA en el punto y se detiene el viaje: la confirmación
+          // (deslizador de recolección / entrega / NIP) solo se pinta "en el
+          // punto" y debe quedar disponible hasta que el conductor continúe.
+          // Antes avanzaba sola a los 2,6 s y el panel volvía a "en camino"
+          // antes de que diera tiempo a ver el botón.
+          setRunning(false);
+          runningRef.current = false;
         } else if (s === "to_delivery" && !arrivalHandledRef.current) {
           arrivalHandledRef.current = true;
+          resetVehicleSpeed();
           goToStage("at_delivery", false);
-          scheduleHold("done");
-          // Al llegar al destino final se congela la posición y se detiene.
           setRunning(false);
           runningRef.current = false;
         }
@@ -226,7 +327,7 @@ export function useDriveSimulator({
 
     rafId = requestAnimationFrame(step);
     return () => cancelAnimationFrame(rafId);
-  }, [enabled, active, running, stage, legRoute, goToStage, scheduleHold]);
+  }, [enabled, active, running, stage, legRoute, goToStage, resetVehicleSpeed]);
 
   const start = useCallback(() => {
     if (!canStart || !origin || !pickup || !delivery) return;
@@ -236,39 +337,18 @@ export function useDriveSimulator({
     arrivalHandledRef.current = false;
     lastEmittedPosRef.current = null;
     routeLengthRef.current = null;
+    resetVehicleSpeed();
     setActive(true);
     setRunning(true);
-    console.log("[SIM STATE CHANGE]", {
-      action: "start",
-      active,
-      running,
-      paused: active && !running && stage !== "done",
-      finished: active && stage === "done",
-      stage,
-      simHeading,
-      location: simLocation,
-    });
-    console.log("[SIM START STATE REQUESTED]", {
-      active,
-      running,
-      stage,
-    });
-  }, [canStart, origin, pickup, delivery, cancelAnimation, goToStage, active, running, stage, simHeading, simLocation]);
+  }, [canStart, origin, pickup, delivery, cancelAnimation, resetVehicleSpeed]);
 
   const pause = useCallback(() => {
     cancelAnimation();
+    // Pausa = vehículo detenido: el HUD no debe seguir marcando la velocidad
+    // de crucero y al reanudar el arranque vuelve a ser progresivo.
+    resetVehicleSpeed();
     setRunning(false);
-    console.log("[SIM STATE CHANGE]", {
-      action: "pause",
-      active,
-      running,
-      paused: active && !running && stage !== "done",
-      finished: active && stage === "done",
-      stage,
-      simHeading,
-      location: simLocation,
-    });
-  }, [cancelAnimation, active, running, stage, simHeading, simLocation]);
+  }, [cancelAnimation, resetVehicleSpeed]);
 
   const resume = useCallback(() => {
     if (!active) return;
@@ -281,17 +361,29 @@ export function useDriveSimulator({
     // tramos "camino a…").
     if (stageRef.current === "at_pickup") scheduleHold("to_delivery");
     else if (stageRef.current === "at_delivery") scheduleHold("done");
-    console.log("[SIM STATE CHANGE]", {
-      action: "resume",
-      active,
-      running,
-      paused: active && !running && stage !== "done",
-      finished: active && stage === "done",
-      stage,
-      simHeading,
-      location: simLocation,
-    });
-  }, [active, cancelAnimation, scheduleHold, running, stage, simHeading, simLocation]);
+  }, [active, cancelAnimation, scheduleHold]);
+
+  /**
+   * Confirma el punto actual y arranca el tramo siguiente EN EL ACTO (sin la
+   * espera de SIM_ARRIVAL_HOLD_MS que usa `resume`): recolección → camino a la
+   * entrega; entrega → viaje completado. La usa el deslizador de confirmación,
+   * para que confirmar en el punto tenga un efecto inmediato y visible.
+   */
+  const continueTrip = useCallback(() => {
+    if (!active) return;
+    const current = stageRef.current;
+    if (current === "at_pickup") {
+      cancelAnimation();
+      resetVehicleSpeed();
+      goToStage("to_delivery", true);
+      setRunning(true);
+    } else if (current === "at_delivery") {
+      cancelAnimation();
+      resetVehicleSpeed();
+      goToStage("done", true);
+      setRunning(false);
+    }
+  }, [active, cancelAnimation, goToStage, resetVehicleSpeed]);
 
   const restart = useCallback(() => {
     if (!active || !startOriginRef.current) return;
@@ -300,10 +392,11 @@ export function useDriveSimulator({
     arrivalHandledRef.current = false;
     lastEmittedPosRef.current = null;
     routeLengthRef.current = null;
+    resetVehicleSpeed();
     setSimLocation(startOriginRef.current);
     goToStage("to_pickup", true);
     setRunning(true);
-  }, [active, cancelAnimation, goToStage]);
+  }, [active, cancelAnimation, goToStage, resetVehicleSpeed]);
 
   // ── SALTOS RÁPIDOS (solo dev/staging, para pruebas) ──────────────
   // Colocan la simulación en un punto del viaje sin recorrerlo. Por sí
@@ -324,8 +417,8 @@ export function useDriveSimulator({
     return true;
   }, [active, canStart, origin, pickup, delivery, cancelAnimation]);
 
-  /** Salta a "en el punto de recolección": dispara las acciones reales de
-   *  recogida (si aplica) y el hold avanza solo a "camino a entrega". */
+  /** Salta a "en el punto de recolección": deja el viaje detenido ahí (con la
+   *  confirmación a la vista) y "Reanudar" sigue hacia la entrega. */
   const skipToPickup = useCallback(() => {
     if (!activateIfNeeded() || !pickup) return;
     cancelAnimation();
@@ -333,14 +426,17 @@ export function useDriveSimulator({
     arrivalHandledRef.current = false;
     lastEmittedPosRef.current = null;
     routeLengthRef.current = null;
+    resetVehicleSpeed();
     setSimLocation(pickup);
-    setRunning(true);
+    // Detenido en el punto (no avanza solo): el panel muestra la etapa de
+    // llegada con su deslizador hasta pulsar "Reanudar".
+    setRunning(false);
+    runningRef.current = false;
     goToStage("at_pickup", true);
-    scheduleHold("to_delivery");
-  }, [activateIfNeeded, pickup, cancelAnimation, goToStage, scheduleHold]);
+  }, [activateIfNeeded, pickup, cancelAnimation, goToStage, resetVehicleSpeed]);
 
-  /** Salta a "en el destino": dispara las acciones reales de entrega
-   *  (llegada + entregado) y el hold cierra el viaje. */
+  /** Salta a "en el destino": deja el viaje detenido ahí y "Reanudar" cierra
+   *  el viaje ("Viaje completado"). */
   const skipToDelivery = useCallback(() => {
     if (!activateIfNeeded() || !delivery) return;
     cancelAnimation();
@@ -348,11 +444,14 @@ export function useDriveSimulator({
     arrivalHandledRef.current = false;
     lastEmittedPosRef.current = null;
     routeLengthRef.current = null;
+    resetVehicleSpeed();
     setSimLocation(delivery);
-    setRunning(true);
+    // Igual que en la recolección: congelado en el punto para poder confirmar
+    // la entrega (deslizador o NIP) antes de cerrar el viaje.
+    setRunning(false);
+    runningRef.current = false;
     goToStage("at_delivery", true);
-    scheduleHold("done");
-  }, [activateIfNeeded, delivery, cancelAnimation, goToStage, scheduleHold]);
+  }, [activateIfNeeded, delivery, cancelAnimation, goToStage, resetVehicleSpeed]);
 
   /** Avanza la posición al tramo final del segmento actual: deja solo
    *  `remainingMeters` (por defecto 1 km) y reanuda para recorrerlo. */
@@ -373,58 +472,30 @@ export function useDriveSimulator({
       lastEmittedPosRef.current = point;
       routeLengthRef.current = { route: r, total };
       arrivalHandledRef.current = false;
+      resetVehicleSpeed();
       setSimLocation(point);
       setRunning(true);
     },
-    [active, targetForStage, cancelAnimation]
+    [active, targetForStage, cancelAnimation, resetVehicleSpeed]
   );
 
   const stop = useCallback(() => {
-    console.log("[SIM STOP CALLED]", {
-      active,
-      running,
-      paused: active && !running && stage !== "done",
-      finished: active && stage === "done",
-      stage,
-      simHeading,
-      location: simLocation,
-      stack: new Error().stack,
-    });
     cancelAnimation();
     progressRef.current = 0;
     arrivalHandledRef.current = false;
     lastEmittedPosRef.current = null;
     routeLengthRef.current = null;
+    resetVehicleSpeed();
     stageRef.current = "to_pickup";
     setStage("to_pickup");
     setActive(false);
     setRunning(false);
     setSimLocation(null);
     setSimHeading(null);
-    console.log("[SIM STATE CHANGE]", {
-      action: "stop",
-      active,
-      running,
-      paused: active && !running && stage !== "done",
-      finished: active && stage === "done",
-      stage,
-      simHeading,
-      location: simLocation,
-    });
-  }, [cancelAnimation, active, running, stage, simHeading, simLocation]);
+  }, [cancelAnimation, resetVehicleSpeed]);
 
   const stageLabel = STAGE_LABELS[stage];
   const finished = active && stage === "done";
-
-  useEffect(() => {
-    console.log("[SIM ACTIVE EFFECT]", {
-      active,
-      running,
-      paused: active && !running && stage !== "done",
-      finished: active && stage === "done",
-      stage,
-    });
-  }, [active, running, stage]);
 
   return {
     enabled,
@@ -439,6 +510,8 @@ export function useDriveSimulator({
     setSpeed,
     simLocation,
     simHeading,
+    /** Velocidad instantánea simulada (m/s, ya con el multiplicador aplicado). */
+    speedMps: simSpeed,
     /** true mientras se espera a que llegue la ruta de la etapa actual. */
     waitingForRoute:
       active &&
@@ -447,6 +520,8 @@ export function useDriveSimulator({
     start,
     pause,
     resume,
+    /** Confirma el punto actual y sigue el viaje (sin espera). */
+    continueTrip,
     restart,
     stop,
     /** Salta a la llegada a recolección (pruebas rápidas). */

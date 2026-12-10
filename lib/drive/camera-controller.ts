@@ -185,6 +185,8 @@ export type CameraCommand = {
   zoom?: number;
   pitch?: number;
   animate?: boolean;
+  /** Duración de la animación (solo con `animate`). Por defecto 450 ms. */
+  duration?: number;
   /** Origen etiquetado: siempre "programmatic" (nunca un gesto). */
   origin: "programmatic";
 };

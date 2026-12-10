@@ -24,10 +24,10 @@ export default function SuccessClickCollectPage() {
       router.push("/");
       return;
     }
-    // UX coherente: el retiro también aterriza en su seguimiento
-    // (sin búsqueda de repartidor: muestra el estado y el código).
+    // UX coherente: el retiro también aterriza en Mis Pedidos con su
+    // seguimiento (sin búsqueda de repartidor: muestra el estado y el código).
     if (isTrackingRedirect) {
-      router.replace(`/pedido/${encodeURIComponent(orderNumber)}`);
+      router.replace(`/orders?order=${encodeURIComponent(orderNumber)}`);
     }
   }, [orderNumber, router, searchParams, isTrackingRedirect]);
 

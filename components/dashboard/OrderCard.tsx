@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Copy, ExternalLink, MapPinned, Phone, ShoppingBag } from "lucide-react";
+import { Copy, ExternalLink, MapPin, Phone } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -41,21 +41,33 @@ async function copyToClipboard(text: string) {
   }
 }
 
+function actionClassName(variant: "primary" | "secondary" | "destructive") {
+  const base =
+    "h-8 rounded-none px-3 text-[10px] font-black uppercase tracking-wide shadow-none";
+  if (variant === "primary") return `${base} bg-[#EB1902] text-white hover:bg-[#c11300]`;
+  if (variant === "destructive") {
+    return `${base} border-2 border-[#EB1902] bg-white text-[#EB1902] hover:bg-[#EB1902] hover:text-white`;
+  }
+  return `${base} border-2 border-gray-200 bg-white text-gray-600 hover:border-[#09193B] hover:text-[#09193B]`;
+}
+
 export function OrderCard({ order, compact = false, updating = false, onUpdateStatus, onRefresh }: OrderCardProps) {
   const [pin, setPin] = React.useState("");
   const [pinError, setPinError] = React.useState("");
   const [verifyingPin, setVerifyingPin] = React.useState(false);
   const status = statusConfig[order.status] ?? {
     label: order.status,
-    color: "border border-gray-200 bg-gray-50 text-gray-700",
+    color: "border-2 border-gray-200 bg-white text-gray-600",
   };
   const addressLabel = buildAddressLabel(order);
   const quickActions = getOrderQuickActions(order);
-  const itemSummary = `${order.items?.length || 0} productos`;
   const orderCode = order.pickupCode || order.orderNumber.slice(-8);
   const channelLabel =
-    order.deliveryMethod === "home_delivery" ? "Entrega a domicilio" : "Recoger en tienda";
-  const requiresDeliveryPin = order.fulfillmentProvider === "restaurant_delivery" && order.status === "shipped" && order.deliveryVerificationStatus !== "verified";
+    order.deliveryMethod === "home_delivery" ? "Delivery" : "Pickup";
+  const requiresDeliveryPin =
+    order.fulfillmentProvider === "restaurant_delivery" &&
+    order.status === "shipped" &&
+    order.deliveryVerificationStatus !== "verified";
 
   async function verifyDeliveryPin(event: React.FormEvent) {
     event.preventDefault();
@@ -86,19 +98,16 @@ export function OrderCard({ order, compact = false, updating = false, onUpdateSt
           <div className="min-w-[220px] flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <DashboardStatusPill className={status.color}>{status.label}</DashboardStatusPill>
-              <DashboardStatusPill tone="neutral">
-                {order.deliveryMethod === "home_delivery" ? "Delivery" : "Pickup"}
-              </DashboardStatusPill>
               <span className="text-[11px] font-mono text-gray-400">#{orderCode}</span>
             </div>
-            <p className="mt-2 text-sm font-semibold text-gray-950">{order.customerInfo.name}</p>
-            <DashboardDescription className="mt-1 text-[13px]">
-              {itemSummary} Â· {formatCurrency(order.totalAmount)}
+            <p className="mt-2 text-sm font-black text-[#09193B]">{order.customerInfo.name}</p>
+            <DashboardDescription className="mt-1 text-[12px]">
+              {order.items?.length || 0} productos · {formatCurrency(order.totalAmount)}
             </DashboardDescription>
           </div>
           <div className="text-right">
-            <p className="text-sm font-medium text-gray-700">{formatDate(order.createdAt)}</p>
-            <p className="mt-1 text-xs text-gray-500">{channelLabel}</p>
+            <p className="text-[12px] font-medium text-gray-600">{formatDate(order.createdAt)}</p>
+            <p className="mt-0.5 text-[11px] text-gray-400">{channelLabel}</p>
           </div>
         </div>
       </DashboardPanel>
@@ -106,202 +115,177 @@ export function OrderCard({ order, compact = false, updating = false, onUpdateSt
   }
 
   return (
-    <DashboardPanel className="overflow-hidden">
-      <div className="border-b border-black/6 px-5 py-3">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-[260px] flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <DashboardStatusPill className={status.color}>{status.label}</DashboardStatusPill>
-              <DashboardStatusPill tone="neutral">
-                {order.deliveryMethod === "home_delivery" ? "Delivery" : "Pickup"}
-              </DashboardStatusPill>
-              <span className="text-[11px] font-mono text-gray-400">#{orderCode}</span>
-            </div>
-            <div className="mt-3">
-              <p className="text-[17px] font-semibold tracking-[-0.01em] text-gray-950">
-                {order.customerInfo.name}
-              </p>
-              <div className="mt-1 flex flex-wrap items-center gap-2.5 text-[13px] text-gray-600">
-                <span>{order.customerInfo.email || "Sin correo"}</span>
-                <button
-                  type="button"
-                  onClick={() => order.customerInfo.phone && copyToClipboard(order.customerInfo.phone)}
-                  className="inline-flex items-center gap-1 rounded-full border border-black/8 px-2.5 py-1 hover:bg-gray-50"
-                >
-                  <Phone className="h-3.5 w-3.5" />
-                  {order.customerInfo.phone || "Sin telefono"}
-                </button>
-              </div>
-            </div>
+    <DashboardPanel className="px-4 py-3.5 sm:px-5">
+      <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <DashboardStatusPill className={status.color}>{status.label}</DashboardStatusPill>
+            <span className="font-mono text-[11px] text-gray-400">#{orderCode}</span>
           </div>
 
-          <div className="flex w-full max-w-sm flex-col items-start gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <DashboardStatusPill tone="neutral">{itemSummary}</DashboardStatusPill>
-              <DashboardStatusPill tone="neutral">{channelLabel}</DashboardStatusPill>
-              <DashboardStatusPill tone="brand">{formatCurrency(order.totalAmount)}</DashboardStatusPill>
-            </div>
-            <DashboardDescription className="text-[13px]">
-              Recibido {formatDate(order.createdAt)}
-            </DashboardDescription>
-            <div className="flex w-full flex-wrap gap-2">
-              {quickActions.length === 0 ? (
-                <div className="flex items-center gap-2 text-sm text-gray-500">
-                  <ShoppingBag className="h-4 w-4" />
-                  Sin acciones pendientes
-                </div>
-              ) : (
-                quickActions.map((action) => (
-                  <Button
-                    key={action.status}
-                    type="button"
-                    size="sm"
-                    variant={
-                      action.variant === "destructive"
-                        ? "destructive"
-                        : action.variant === "secondary"
-                          ? "outline"
-                          : "default"
-                    }
-                    className={
-                      action.variant === "primary"
-                        ? "h-8 rounded-lg bg-[#EB1902] px-3 text-white hover:bg-[#850C22]"
-                        : action.variant === "secondary"
-                          ? "h-8 rounded-lg border-black/8 px-3 shadow-none"
-                          : undefined
-                    }
-                    disabled={updating}
-                    onClick={() => onUpdateStatus?.(order._id, order.orderNumber, action.status)}
-                  >
-                    {action.label}
-                  </Button>
-                ))
-              )}
-            </div>
-            {requiresDeliveryPin ? (
-              <form onSubmit={verifyDeliveryPin} className="w-full rounded-lg border border-amber-200 bg-amber-50 p-3">
-                <label htmlFor={`delivery-pin-${order._id}`} className="text-xs font-semibold text-amber-950">PIN de entrega</label>
-                <div className="mt-2 flex gap-2">
-                  <Input
-                    id={`delivery-pin-${order._id}`}
-                    type="text"
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    pattern="[0-9]{6}"
-                    maxLength={6}
-                    value={pin}
-                    onChange={(event) => setPin(event.target.value.replace(/\D/g, "").slice(0, 6))}
-                    placeholder="000000"
-                    aria-describedby={pinError ? `delivery-pin-error-${order._id}` : undefined}
-                    className="min-w-0 flex-1 rounded-md border border-amber-300 bg-white px-3 py-2 font-mono text-lg tracking-[0.25em] outline-none focus:border-[#EB1902]"
-                  />
-                  <Button type="submit" disabled={verifyingPin || pin.length !== 6} className="bg-[#EB1902] text-white hover:bg-[#850C22]">
-                    {verifyingPin ? "Validando…" : "Confirmar entrega"}
-                  </Button>
-                </div>
-                {pinError ? <p id={`delivery-pin-error-${order._id}`} role="alert" className="mt-2 text-xs font-medium text-red-700">{pinError}</p> : null}
-                <p className="mt-2 text-xs text-amber-900">Solicítalo después de entregar físicamente el pedido.</p>
-              </form>
-            ) : null}
-          </div>
-        </div>
-      </div>
-
-      <div className="grid gap-0 lg:grid-cols-[minmax(0,1fr)_320px]">
-        <div className="px-5 py-4">
-          <p className="mb-3 text-[11px] font-semibold uppercase tracking-[0.12em] text-gray-500">
-            Detalle del pedido
+          <p className="mt-2 truncate text-[15px] font-black tracking-tight text-[#09193B]">
+            {order.customerInfo.name}
           </p>
-          <ul className="divide-y divide-black/6">
-            {(order.items || []).map((item, index) => (
-              <li key={`${item.productId}-${index}`} className="py-3 text-sm text-gray-700 first:pt-0 last:pb-0">
-                <div className="flex justify-between gap-4">
-                  <span className="font-medium text-gray-900">
-                    {item.quantity}x {item.productName}
-                  </span>
-                  <span className="text-sm font-medium text-gray-700">{formatCurrency(item.price)}</span>
-                </div>
 
-                {item.customizations?.length ? (
-                  <div className="mt-1.5 space-y-1 pl-3 text-[13px] text-gray-600">
-                    {item.customizations.map((custom, customIndex) => (
-                      <div key={`${custom.title}-${customIndex}`}>
-                        <span className="font-medium">{getCustomizationTitle(custom, item)}:</span>{" "}
-                        {custom.options?.map((option, optionIndex) => (
-                          <span key={`${option.label}-${optionIndex}`}>
-                            {option.label}
-                            {option.priceDelta ? ` (+${formatCurrency(option.priceDelta)})` : ""}
-                            {optionIndex < (custom.options?.length || 0) - 1 ? ", " : ""}
-                          </span>
-                        ))}
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-
-                {item.notes && !isTechnicalItemNote(item.notes) ? (
-                  <p className="mt-1.5 pl-3 text-[13px] italic text-amber-700">{item.notes}</p>
-                ) : null}
-
-                {item.allergies?.length ? (
-                  <p className="mt-1.5 rounded-md bg-red-50 px-3 py-2 text-[13px] font-medium text-red-800">
-                    Alergias: {item.allergies.join(", ")}
-                  </p>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-          <div className="mt-4 flex items-center justify-between border-t border-black/6 pt-3">
-            <span className="text-sm font-semibold text-gray-900">Total</span>
-            <span className="text-lg font-semibold tracking-[-0.01em] text-[#850C22]">
-              {formatCurrency(order.totalAmount)}
-            </span>
+          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-gray-500">
+            {order.customerInfo.email ? (
+              <span className="truncate">{order.customerInfo.email}</span>
+            ) : null}
+            {order.customerInfo.phone ? (
+              <a
+                href={`tel:${order.customerInfo.phone}`}
+                className="inline-flex items-center gap-1 hover:text-[#09193B]"
+              >
+                <Phone className="h-3 w-3" />
+                {order.customerInfo.phone}
+              </a>
+            ) : null}
+            <span className="text-gray-300">·</span>
+            <span>{channelLabel}</span>
+            <span className="text-gray-300">·</span>
+            <span>{formatDate(order.createdAt)}</span>
           </div>
         </div>
 
-        <div className="border-t border-black/6 bg-[#fafafb] px-5 py-4 lg:border-l lg:border-t-0">
-          <div className="space-y-4">
-            <div>
-              <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-gray-500">
-                Canal y tiempo
+        <p className="shrink-0 text-lg font-black tracking-tight text-[#09193B]">
+          {formatCurrency(order.totalAmount)}
+        </p>
+      </div>
+
+      <ul className="mt-3 space-y-2 border-t border-gray-100 pt-3">
+        {(order.items || []).map((item, index) => (
+          <li key={`${item.productId}-${index}`} className="flex items-start justify-between gap-4">
+            <div className="min-w-0 text-[13px]">
+              <p className="font-semibold text-[#09193B]">
+                <span className="font-black">{item.quantity}x</span> {item.productName}
               </p>
-              <p className="mt-2 text-sm font-medium text-gray-900">{channelLabel}</p>
-              <p className="mt-1 text-sm text-gray-600">{formatDate(order.createdAt)}</p>
+
+              {item.customizations?.length ? (
+                <div className="mt-0.5 space-y-0.5 text-[12px] text-gray-500">
+                  {item.customizations.map((custom, customIndex) => (
+                    <p key={`${custom.title}-${customIndex}`}>
+                      {getCustomizationTitle(custom, item)}:{" "}
+                      {custom.options?.map((option, optionIndex) => (
+                        <span key={`${option.label}-${optionIndex}`}>
+                          {option.label}
+                          {option.priceDelta ? ` (+${formatCurrency(option.priceDelta)})` : ""}
+                          {optionIndex < (custom.options?.length || 0) - 1 ? ", " : ""}
+                        </span>
+                      ))}
+                    </p>
+                  ))}
+                </div>
+              ) : null}
+
+              {item.notes && !isTechnicalItemNote(item.notes) ? (
+                <p className="mt-0.5 text-[12px] italic text-amber-700">{item.notes}</p>
+              ) : null}
+
+              {item.allergies?.length ? (
+                <p className="mt-0.5 text-[12px] font-semibold text-[#EB1902]">
+                  Alergias: {item.allergies.join(", ")}
+                </p>
+              ) : null}
             </div>
 
-            {addressLabel ? (
-              <div>
-                <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-gray-500">
-                  Entrega
-                </p>
-                <p className="mt-2 text-sm leading-6 text-gray-700">{addressLabel}</p>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="h-8 rounded-lg border-black/8 px-3 shadow-none"
-                    onClick={() => copyToClipboard(addressLabel)}
-                  >
-                    <Copy className="h-3.5 w-3.5" />
-                    Copiar
-                  </Button>
-                  <a
-                    href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(addressLabel)}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-black/8 bg-white px-3 text-xs font-medium text-gray-700 hover:bg-gray-50"
-                  >
-                    <MapPinned className="h-3.5 w-3.5" />
-                    Google Maps
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </a>
-                </div>
-              </div>
-            ) : null}
-          </div>
+            <span className="shrink-0 text-[13px] tabular-nums text-gray-600">
+              {formatCurrency(item.price)}
+            </span>
+          </li>
+        ))}
+      </ul>
+
+      {addressLabel ? (
+        <div className="mt-3 flex items-center gap-2 border-t border-gray-100 pt-2.5">
+          <MapPin className="h-3.5 w-3.5 shrink-0 text-gray-400" />
+          <p className="min-w-0 flex-1 truncate text-[12px] text-gray-500" title={addressLabel}>
+            {addressLabel}
+          </p>
+          <button
+            type="button"
+            onClick={() => copyToClipboard(addressLabel)}
+            className="inline-flex h-7 items-center gap-1 px-1.5 text-[10px] font-black uppercase tracking-wide text-gray-400 transition-colors hover:text-[#09193B]"
+          >
+            <Copy className="h-3 w-3" />
+            Copiar
+          </button>
+          <a
+            href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(addressLabel)}`}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex h-7 items-center gap-1 px-1.5 text-[10px] font-black uppercase tracking-wide text-gray-400 transition-colors hover:text-[#09193B]"
+          >
+            <ExternalLink className="h-3 w-3" />
+            Mapa
+          </a>
         </div>
-      </div>
+      ) : null}
+
+      {quickActions.length > 0 ? (
+        <div className="mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-gray-100 pt-3">
+          {quickActions.map((action) => (
+            <Button
+              key={action.status}
+              type="button"
+              variant="outline"
+              size="sm"
+              className={actionClassName(action.variant ?? "secondary")}
+              disabled={updating}
+              onClick={() => onUpdateStatus?.(order._id, order.orderNumber, action.status)}
+            >
+              {action.label}
+            </Button>
+          ))}
+        </div>
+      ) : null}
+
+      {requiresDeliveryPin ? (
+        <form
+          onSubmit={verifyDeliveryPin}
+          className="mt-3 border-2 border-amber-300 bg-amber-50 p-3"
+        >
+          <label
+            htmlFor={`delivery-pin-${order._id}`}
+            className="text-[10px] font-black uppercase tracking-wide text-amber-950"
+          >
+            PIN de entrega
+          </label>
+          <div className="mt-2 flex gap-2">
+            <Input
+              id={`delivery-pin-${order._id}`}
+              type="text"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              pattern="[0-9]{6}"
+              maxLength={6}
+              value={pin}
+              onChange={(event) => setPin(event.target.value.replace(/\D/g, "").slice(0, 6))}
+              placeholder="000000"
+              aria-describedby={pinError ? `delivery-pin-error-${order._id}` : undefined}
+              className="min-w-0 flex-1 rounded-none border-2 border-amber-300 bg-white px-3 py-2 font-mono text-lg tracking-[0.25em] outline-none focus:border-[#EB1902]"
+            />
+            <Button
+              type="submit"
+              disabled={verifyingPin || pin.length !== 6}
+              className="rounded-none bg-[#EB1902] px-3 text-[10px] font-black uppercase tracking-wide text-white hover:bg-[#c11300]"
+            >
+              {verifyingPin ? "Validando…" : "Confirmar entrega"}
+            </Button>
+          </div>
+          {pinError ? (
+            <p
+              id={`delivery-pin-error-${order._id}`}
+              role="alert"
+              className="mt-2 text-xs font-medium text-red-700"
+            >
+              {pinError}
+            </p>
+          ) : null}
+          <p className="mt-2 text-[11px] text-amber-900">
+            Solicítalo después de entregar físicamente el pedido.
+          </p>
+        </form>
+      ) : null}
     </DashboardPanel>
   );
 }

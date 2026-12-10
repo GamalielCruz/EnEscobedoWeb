@@ -7,7 +7,7 @@ import {
 } from "@/lib/dispatch/dispatch-core";
 import { getDispatchConfig } from "@/lib/dispatch/dispatch-config";
 import { isRevisionConflict } from "@/lib/dispatch/dispatch-validation";
-import { cancelOrderOffer, dispatchDeliveryOffer, offerOrderToDriver } from "@/lib/delivery-dispatch";
+import { cancelOrderOffer, dispatchDeliveryOfferDetailed, offerOrderToDriver } from "@/lib/delivery-dispatch";
 import { backendClient } from "@/sanity/lib/backendClient";
 
 export async function POST(request: NextRequest) {
@@ -150,7 +150,10 @@ export async function POST(request: NextRequest) {
           info: `El modo ${config.mode} no ejecuta el algoritmo automático. El pedido queda en espera para asignación.`,
         });
       }
-      const sent = await dispatchDeliveryOffer(orderId);
+      // El detalle del fallo viaja al operador: el motivo real puede ser el modo,
+      // el estado del pedido o el reparto deshabilitado, no solo la falta de
+      // repartidores.
+      const result = await dispatchDeliveryOfferDetailed(orderId);
       await backendClient
         .create({
           _type: "dispatchAudit",
@@ -160,11 +163,17 @@ export async function POST(request: NextRequest) {
           actorName: "Operador admin",
           order: { _type: "reference", _ref: orderId },
           reason: reason ?? "re-ejecución del algoritmo",
-          details: sent ? "Oferta enviada automáticamente al repartidor." : "Sin repartidores disponibles en este intento.",
+          details: result.ok
+            ? "Oferta enviada automáticamente al repartidor."
+            : `Sin oferta (${result.reason}): ${result.info}`,
           createdAt: new Date().toISOString(),
         })
         .catch(() => null);
-      return NextResponse.json({ success: sent, info: sent ? "Oferta enviada al repartidor." : "No se pudo ofrecer el pedido (revisa repartidores disponibles)." });
+      return NextResponse.json({
+        success: result.ok,
+        reason: result.ok ? undefined : result.reason,
+        info: result.ok ? "Oferta enviada al repartidor." : `No se pudo ofrecer el pedido: ${result.info}`,
+      });
     }
 
     return NextResponse.json({ error: "Acción inválida." }, { status: 400 });

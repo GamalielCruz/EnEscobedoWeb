@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Button } from "@/components/ui/button";
 
 const STORAGE_KEY = "elmenu-order-statuses";
 const POLL_INTERVAL_MS = 30000;
@@ -252,31 +251,44 @@ export function OrdersStatusNotifications() {
   };
 
   return (
-    <div className="rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
+    <div className="border-2 border-gray-200 bg-white p-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <p className="text-sm font-semibold text-gray-900">Notificaciones de pedidos</p>
-          <p className="text-sm text-gray-500">{helperText}</p>
+          <p className="text-[11px] font-black uppercase tracking-[0.22em] text-[#09193B]">
+            Notificaciones de pedidos
+          </p>
+          <p className="mt-1 text-sm text-gray-500">{helperText}</p>
         </div>
 
         {permission === "default" && (
-          <Button onClick={enableNotifications} disabled={isEnabling} size="sm">
+          <button
+            type="button"
+            onClick={enableNotifications}
+            disabled={isEnabling}
+            className="shrink-0 bg-[#EB1902] px-4 py-2.5 text-[11px] font-black uppercase tracking-wide text-white transition-colors hover:bg-[#c11300] disabled:opacity-50"
+          >
             {isEnabling ? "Activando..." : "Activar notificaciones"}
-          </Button>
+          </button>
         )}
       </div>
 
       {installHelperText ? (
-        <div className="mt-4 flex flex-col gap-3 rounded-lg border border-orange-100 bg-orange-50 p-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="mt-4 flex flex-col gap-3 border-2 border-amber-200 bg-amber-50 p-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <p className="text-sm font-semibold text-gray-900">App en pantalla de inicio</p>
-            <p className="text-sm text-gray-600">{installHelperText}</p>
+            <p className="text-[11px] font-black uppercase tracking-wide text-[#09193B]">
+              App en pantalla de inicio
+            </p>
+            <p className="mt-1 text-xs text-gray-600">{installHelperText}</p>
           </div>
 
           {installPrompt ? (
-            <Button onClick={handleInstall} size="sm" variant="outline">
+            <button
+              type="button"
+              onClick={handleInstall}
+              className="shrink-0 border-2 border-[#09193B] px-4 py-2 text-[11px] font-black uppercase tracking-wide text-[#09193B] transition-colors hover:bg-[#09193B] hover:text-white"
+            >
               Agregar app
-            </Button>
+            </button>
           ) : null}
         </div>
       ) : null}

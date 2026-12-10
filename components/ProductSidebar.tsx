@@ -112,7 +112,7 @@ export default function ProductSidebar({
           isVisible ? "translate-x-0" : "translate-x-full"
         }`}
       >
-        <div className="flex h-16 flex-shrink-0 items-center justify-between border-b border-gray-200 bg-white px-4">
+        <div className="flex min-h-16 flex-shrink-0 items-center justify-between border-b border-gray-200 bg-white px-4 pt-[env(safe-area-inset-top)]">
           <button
             type="button"
             onClick={handleClose}

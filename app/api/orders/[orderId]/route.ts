@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { writeClient } from "@/sanity/lib/client";
 import { backendClient } from "@/sanity/lib/backendClient";
+import { urlFor } from "@/sanity/lib/image";
+import type { SanityImageSource } from "@sanity/image-url/lib/types/types";
 import {
   buildStateFields,
   DispatchStatusValue,
@@ -9,6 +11,7 @@ import {
   PaymentStatusValue,
 } from "@/lib/order-state";
 import { appendOrderEvent } from "@/lib/order-events";
+import { haversineMeters } from "@/lib/dispatch/routing";
 import {
   canCustomerCancel,
   customerPhaseHint,
@@ -31,6 +34,7 @@ const TRACKING_QUERY = `*[_type == "order" && !(_id in path('drafts.**')) && (_i
   _id,
   orderNumber,
   orderType,
+  pickupCode,
   serviceKind,
   status,
   orderStatus,
@@ -40,20 +44,33 @@ const TRACKING_QUERY = `*[_type == "order" && !(_id in path('drafts.**')) && (_i
   "hasAssignedDriver": defined(repartidorAsignado),
   mandadoPickupAtDoor,
   mandadoEnRuta,
+  preparationStatus,
+  readyAt,
+  pickedUpAt,
+  driverApproachStartKm,
   updatedAt,
+  "createdAt": coalesce(orderDate, _createdAt),
   totalPrice,
   currency,
   "storeName": coalesce(affiliateStore->name, pickupStore->name, storeInfo.storeName, "Tu comercio"),
   "storeAddress": coalesce(affiliateStore->address.street, pickupStore->address.street, ""),
+  "storeCoordinates": coalesce(affiliateStore->coordinates, pickupStore->coordinates),
+  "deliveryLat": coalesce(shippingAddress.latitude, mandadoDestination.lat),
+  "deliveryLng": coalesce(shippingAddress.longitude, mandadoDestination.lng),
+  "driverLat": repartidorAsignado->ultimaUbicacion.lat,
+  "driverLng": repartidorAsignado->ultimaUbicacion.lng,
+  "driverReportedAt": repartidorAsignado->ultimaUbicacion.reportedAt,
+  "driverSamples": repartidorAsignado->ubicacionesRecientes[]{ lat, lng, at },
   "deliveryLine1": shippingAddress.line1,
   "deliveryCity": shippingAddress.city,
   "deliveryState": shippingAddress.state,
   "deliveryReference": shippingAddress.line2,
   "mandadoOriginLabel": mandadoOrigin.label,
   "mandadoDestinationLabel": mandadoDestination.label,
-  "items": products[0...4]{
+  "items": products[0...20]{
     quantity,
-    "name": product->name
+    "name": product->name,
+    "image": product->image
   },
   "driver": select(
     defined(repartidorAsignado) => {
@@ -72,6 +89,7 @@ type TrackingDoc = {
   _id: string;
   orderNumber?: string;
   orderType?: string;
+  pickupCode?: string;
   serviceKind?: string;
   status?: string;
   orderStatus?: string;
@@ -81,7 +99,19 @@ type TrackingDoc = {
   hasAssignedDriver?: boolean;
   mandadoPickupAtDoor?: boolean;
   mandadoEnRuta?: boolean;
+  preparationStatus?: string;
+  readyAt?: string;
+  pickedUpAt?: string;
+  driverApproachStartKm?: number;
+  storeCoordinates?: { latitude?: number; longitude?: number } | null;
+  deliveryLat?: number;
+  deliveryLng?: number;
+  driverLat?: number;
+  driverLng?: number;
+  driverReportedAt?: string;
+  driverSamples?: Array<{ lat?: number; lng?: number; at?: string }> | null;
   updatedAt?: string;
+  createdAt?: string;
   totalPrice?: number;
   currency?: string;
   storeName?: string;
@@ -92,26 +122,149 @@ type TrackingDoc = {
   deliveryReference?: string;
   mandadoOriginLabel?: string;
   mandadoDestinationLabel?: string;
-  items?: Array<{ quantity?: number; name?: string | null }>;
+  items?: Array<{ quantity?: number; name?: string | null; image?: unknown }>;
   driver?: { nombre?: string; foto?: unknown; calificacion?: number } | null;
   fulfillmentTiming?: string;
   customerPhone?: string;
   customerName?: string;
 };
 
+// Pickup / Click & Collect: no hay repartidor ni mapa, así que el copy por
+// fases del reparto no aplica. La fase sigue siendo la misma ("accepted"),
+// pero el texto habla de preparación y recogida en tienda.
+function pickupCopy(
+  order: TrackingDoc,
+  phase: CustomerTrackingPhase
+): { label: string; hint: string | null } {
+  if (phase === "cancelled") return { label: "Pedido cancelado", hint: null };
+  if (phase === "delivered") {
+    return { label: "Pedido entregado", hint: "¡Gracias por tu compra!" };
+  }
+  const ready = (order.orderStatus ?? order.status) === "ready_for_pickup";
+  return ready
+    ? {
+        label: "Tu pedido está listo para recoger",
+        hint: "Muéstrale tu código al personal de la tienda.",
+      }
+    : {
+        label: "Estamos preparando tu pedido",
+        hint: "Te avisamos aquí en cuanto esté listo para recoger.",
+      };
+}
+
+// ── Ubicación más reciente del repartidor ───────────────────────────────
+
+type DriverSample = { lat: number; lng: number; at: string };
+
+function latestDriverFix(order: TrackingDoc): DriverSample | null {
+  const candidates: DriverSample[] = [];
+
+  for (const sample of order.driverSamples ?? []) {
+    if (
+      typeof sample.lat === "number" &&
+      typeof sample.lng === "number" &&
+      typeof sample.at === "string" &&
+      Number.isFinite(Date.parse(sample.at))
+    ) {
+      candidates.push({ lat: sample.lat, lng: sample.lng, at: sample.at });
+    }
+  }
+  // La última posición también sirve de respaldo (repartidor sin historial aún).
+  if (
+    typeof order.driverLat === "number" &&
+    typeof order.driverLng === "number" &&
+    typeof order.driverReportedAt === "string" &&
+    Number.isFinite(Date.parse(order.driverReportedAt))
+  ) {
+    candidates.push({
+      lat: order.driverLat,
+      lng: order.driverLng,
+      at: order.driverReportedAt,
+    });
+  }
+
+  let best: DriverSample | null = null;
+  for (const candidate of candidates) {
+    if (!best || Date.parse(candidate.at) > Date.parse(best.at)) best = candidate;
+  }
+  return best;
+}
+
+// Estado del comercio para colorear el nodo del trayecto. Se deriva de los
+// campos de preparación existentes, nunca de estados internos de despacho.
+type RestaurantState = "received" | "preparing" | "ready" | "picked_up";
+
+function restaurantStateFor(
+  order: TrackingDoc,
+  phase: CustomerTrackingPhase
+): RestaurantState {
+  if (phase === "en_route" || phase === "delivered" || order.pickedUpAt) {
+    return "picked_up";
+  }
+  if (
+    order.readyAt ||
+    order.orderStatus === "ready_for_pickup" ||
+    order.preparationStatus === "completed"
+  ) {
+    return "ready";
+  }
+  if (
+    order.preparationStatus === "in_preparation" ||
+    (order.orderStatus ?? order.status) === "processing"
+  ) {
+    return "preparing";
+  }
+  return "received";
+}
+
 function buildPayload(order: TrackingDoc, phase: CustomerTrackingPhase, noDrivers: boolean) {
+  const isPickup = order.orderType === "pickup";
+  const copy = isPickup
+    ? pickupCopy(order, phase)
+    : { label: customerPhaseLabel(phase), hint: customerPhaseHint(phase) };
   const destination =
     order.mandadoDestinationLabel ??
     [order.deliveryLine1, order.deliveryCity].filter(Boolean).join(", ") ??
     "";
   const originLabel = order.mandadoOriginLabel ?? order.storeName ?? "Tu comercio";
 
+  const activeDriverPhase =
+    phase === "accepted" || phase === "pickup_arrival" || phase === "en_route";
+  const storePoint =
+    typeof order.storeCoordinates?.latitude === "number" &&
+    typeof order.storeCoordinates?.longitude === "number"
+      ? {
+          lat: order.storeCoordinates.latitude,
+          lng: order.storeCoordinates.longitude,
+        }
+      : null;
+  const driverFix = activeDriverPhase ? latestDriverFix(order) : null;
+  const distanceToStoreKm =
+    driverFix && storePoint ? haversineMeters(driverFix, storePoint) / 1000 : null;
+  // Base para pintar la aproximación: la distancia al aceptar la oferta. Si el
+  // pedido es anterior a esa marca se usa una referencia de 3 km.
+  const approachStartKm =
+    typeof order.driverApproachStartKm === "number" && order.driverApproachStartKm > 0.1
+      ? order.driverApproachStartKm
+      : 3;
+  const approachProgress =
+    distanceToStoreKm == null
+      ? null
+      : Math.min(1, Math.max(0, 1 - distanceToStoreKm / approachStartKm));
+  const deliveryPoint =
+    typeof order.deliveryLat === "number" && typeof order.deliveryLng === "number"
+      ? { lat: order.deliveryLat, lng: order.deliveryLng }
+      : null;
+  const routeDestination = phase === "en_route" ? deliveryPoint : storePoint;
+
   return {
     orderNumber: order.orderNumber ?? "",
     orderId: order._id,
     phase,
-    phaseLabel: customerPhaseLabel(phase),
-    phaseHint: customerPhaseHint(phase),
+    phaseLabel: copy.label,
+    phaseHint: copy.hint,
+    isPickup,
+    pickupCode: isPickup ? order.pickupCode ?? null : null,
     prolonged: prolongedSearchCopy({ phase, noDrivers }),
     canCancel: canCustomerCancel({ phase, orderStatus: order.orderStatus ?? order.status }),
     paymentMethod: order.paymentMethod ?? null,
@@ -132,11 +285,19 @@ function buildPayload(order: TrackingDoc, phase: CustomerTrackingPhase, noDriver
       items: (order.items ?? []).map((item) => ({
         quantity: item.quantity ?? 1,
         name: item.name ?? "Producto",
+        image: item.image ? urlFor(item.image as SanityImageSource).width(96).height(96).url() : null,
       })),
       total: order.totalPrice ?? null,
       currency: order.currency ?? "MXN",
     },
+    createdAt: order.createdAt ?? null,
     updatedAt: order.updatedAt ?? null,
+    restaurantState: restaurantStateFor(order, phase),
+    /** Posición más reciente reportada por el repartidor. */
+    driverLocation: driverFix,
+    routeDestination,
+    /** 0-1 de avance hacia el comercio: pinta el tramo repartidor → local. */
+    driverApproachProgress: approachProgress,
   };
 }
 

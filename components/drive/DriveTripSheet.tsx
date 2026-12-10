@@ -14,6 +14,7 @@ import {
   motion,
   useDragControls,
   useMotionValue,
+  useMotionValueEvent,
   type PanInfo,
 } from "framer-motion";
 import {
@@ -25,6 +26,7 @@ import {
   Store,
   XCircle,
 } from "lucide-react";
+import Image from "next/image";
 import type { DriveNavPhase } from "@/components/drive/DriveNavBar";
 import { DriveOrderDetails } from "@/components/drive/DriveOrderDetails";
 import type { DriverOrder } from "@/hooks/useDriverState";
@@ -88,6 +90,10 @@ export function DriveTripSheet({
   /** Altura visible en COLLAPSED (px). La página la usa para anclar los
    *  controles de cámara justo encima de la hoja. */
   onCollapsedHeightChange,
+  /** Altura VISIBLE real (medida - drag, px): la página la usa para que el
+   *  control de cámara quede SIEMPRE por encima de la tarjeta, también
+   *  expandida. */
+  onVisibleHeightChange,
   /** Notifica a la página si la hoja está EXPANDIDA (regla de distancia
    *  única: la barra oculta la distancia cuando el panel la muestra). */
   onExpandedChange,
@@ -114,6 +120,7 @@ export function DriveTripSheet({
   entityKind?: "pickup" | "delivery" | null;
   glanceDistance?: string | null;
   onCollapsedHeightChange?: (height: number) => void;
+  onVisibleHeightChange?: (height: number) => void;
   onExpandedChange?: (expanded: boolean) => void;
   /** Contenido extra (p. ej. otros pedidos activos) dentro del cuerpo. */
   children?: ReactNode;
@@ -176,6 +183,18 @@ export function DriveTripSheet({
   useEffect(() => {
     if (headerHeight > 0) onCollapsedHeightChange?.(headerHeight);
   }, [headerHeight, onCollapsedHeightChange]);
+
+  // Reporta la altura VISIBLE (alto medido menos el desplazamiento del drag).
+  // Así el botón "Centrar" sigue por encima de la tarjeta al expandirla o
+  // arrastrarla, en lugar de quedar tapado por ella.
+  useMotionValueEvent(y, "change", (value) => {
+    onVisibleHeightChange?.(Math.max(0, sheetHeight - value));
+  });
+  useEffect(() => {
+    onVisibleHeightChange?.(Math.max(0, sheetHeight - y.get()));
+    // Al desmontarse (fin del viaje) la página vuelve a la posición base.
+    return () => onVisibleHeightChange?.(0);
+  }, [sheetHeight, y, onVisibleHeightChange]);
 
   // Notifica el estado expandido (regla de distancia única en la barra).
   useEffect(() => {
@@ -284,6 +303,8 @@ export function DriveTripSheet({
   const compactKind = entityKind ?? (isPickupStage ? "pickup" : "delivery");
   const compactDistance =
     stage === "to_pickup" || stage === "to_delivery" ? glanceDistance ?? null : null;
+  /** Logo del restaurante: sustituye al icono genérico cuando existe. */
+  const storeLogo = compactKind === "pickup" ? order.storeImageUrl : null;
 
   const stageLabel: string | null =
     stage === "to_pickup"
@@ -359,19 +380,30 @@ export function DriveTripSheet({
               expanded ? "Ocultar el pedido" : "Ver el pedido"
             }
           >
-            <span
-              className={`flex h-9 w-9 shrink-0 items-center justify-center ${
-                compactKind === "pickup"
-                  ? "bg-orange-50 text-orange-500"
-                  : "bg-red-50 text-red-500"
-              }`}
-            >
-              {compactKind === "pickup" ? (
-                <Store className="h-4 w-4" />
-              ) : (
-                <MapPin className="h-4 w-4" />
-              )}
-            </span>
+            {storeLogo ? (
+              <Image
+                src={storeLogo}
+                alt={compactEntity ?? "Restaurante"}
+                width={96}
+                height={96}
+                sizes="36px"
+                className="h-9 w-9 shrink-0 bg-gray-100 object-cover"
+              />
+            ) : (
+              <span
+                className={`flex h-9 w-9 shrink-0 items-center justify-center ${
+                  compactKind === "pickup"
+                    ? "bg-orange-50 text-orange-500"
+                    : "bg-red-50 text-red-500"
+                }`}
+              >
+                {compactKind === "pickup" ? (
+                  <Store className="h-4 w-4" />
+                ) : (
+                  <MapPin className="h-4 w-4" />
+                )}
+              </span>
+            )}
 
             <span className="min-w-0 flex-1">
               <span className="block truncate text-[15px] font-extrabold leading-tight text-[#09193B]">

@@ -14,9 +14,10 @@ import {
   type MapboxMapMarker,
   type MapboxWidthStop,
 } from "@/components/map/MapboxMap";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   Loader2,
+  Check,
   MapPin,
   Package,
   Store,
@@ -28,6 +29,7 @@ import {
 } from "lucide-react";
 import { DriveNavBar, type DriveNavPhase } from "@/components/drive/DriveNavBar";
 import { DriveTripSheet } from "@/components/drive/DriveTripSheet";
+import { DriveWaitingSheet } from "@/components/drive/DriveWaitingSheet";
 import {
   DriveRouteSheet,
   MOVING_SPEED_MPS,
@@ -35,11 +37,13 @@ import {
 } from "@/components/drive/DriveRouteSheet";
 import { DriveCancelOrderSheet } from "@/components/drive/DriveCancelOrderSheet";
 import { DriveHome } from "@/components/drive/DriveHome";
+import { DriveSimPanel } from "@/components/drive/DriveSimPanel";
 import { DriveOrderDetails } from "@/components/drive/DriveOrderDetails";
 import { RatingSection } from "@/components/ratings/RatingSection";
 import {
   destinationPinHtml,
   getDestinationPinVariants,
+  storeStartPinHtml,
   resetDestinationPins,
 } from "@/components/drive/DriveDestinationPins";
 import {
@@ -47,6 +51,7 @@ import {
   SIM_BASE_METERS_PER_SECOND,
 } from "@/hooks/useDriveSimulator";
 import type { DriveSimStage } from "@/hooks/useDriveSimulator";
+import Image from "next/image";
 import { getDeploymentEnvironment } from "@/lib/deployment-environment";
 import { useDriverState, type DriverOrder, type DriverOffer } from "@/hooks/useDriverState";
 import { useDriverLocation } from "@/hooks/useDriverLocation";
@@ -77,6 +82,7 @@ import {
   computeFollowFrame,
   metersPerPixelAt,
   NAV_HEADING_SKIP_DEG,
+  NAV_PITCH_BASE,
   NAV_ZOOM_BASE,
 } from "@/lib/drive/follow-frame";
 import { useOfferAlertSound } from "@/hooks/useOfferAlertSound";
@@ -95,10 +101,6 @@ import {
   type RoutePoint,
 } from "@/lib/dispatch/routing";
 import { instructionInSpanish, shortInstructionInSpanish, streetFromInstruction } from "@/lib/dispatch/nav-instructions";
-import {
-  DRIVE_MOTION_DURATION,
-  DRIVE_MOTION_EASE,
-} from "@/components/drive/motion";
 import {
   DRIVE_MAP_STYLE_URL,
   OFFER_PREVIEW_COLOR,
@@ -147,6 +149,11 @@ const CAMERA_PADDING = 0.15;
 const DRIVER_CENTER_METERS = 20;
 // Zoom por defecto del mapa (sin navegación).
 const DEFAULT_ZOOM = 15;
+// Vista previa del Home: el encuadre abarca la zona completa donde está el
+// repartidor (su colonia/poblado), no solo las calles inmediatas.
+const HOME_PREVIEW_ZOOM = 12.5;
+// Radio para anunciar demanda en el Home: la zona donde el conductor opera.
+const DEMAND_ALERT_RADIUS_METERS = 2000;
 // Anclaje visual del conductor en pantalla al encuadrar sin navegación
 // (fracción desde arriba; el anclaje de navegación 70–75 % vive en
 // lib/drive/camera-controller.ts → PUCK_ANCHOR_FRACTION).
@@ -188,6 +195,12 @@ const OFF_ROUTE_MIN_MS = 3_000;
 const OFF_ROUTE_MAX_ACCURACY_M = 60;
 // Ventana para ignorar zoom_changed generado por la propia cámara.
 const INTERNAL_ZOOM_GUARD_MS = 900;
+// Auto-regreso tras explorar el mapa: el seguimiento se reanuda solo cuando
+// el repartidor CONDUCE (velocidad sostenida) y siempre con un deslizamiento
+// de cámara, nunca con un salto.
+const DRIVE_RESUME_TICK_MS = 1_000;
+const DRIVE_RESUME_CHECKS = 2;
+const FOLLOW_GLIDE_MS = 900;
 // Anticipar la siguiente maniobra cuando falte menos que esto para el giro.
 const NEXT_MANEUVER_METERS = 120;
 // Tras recorrerse este desplazamiento real sobre la ruta, la instrucción
@@ -199,6 +212,11 @@ const NEAR_DESTINATION_METERS = 150;
 // petición a Directions falla). Evita repetir la llamada en cada frame sin
 // dejar la simulación pegada para siempre.
 const SIM_ROUTE_RETRY_MS = 5_000;
+// Enfriamiento entre reintentos de ruta durante la NAVEGACIÓN REAL. Si
+// Directions tarda, falla o la respuesta se descarta (el tramo cambió mientras
+// viajaba), el tramo vigente no puede quedarse sin línea para siempre: el
+// reintento vuelve a pedirla con `force` hasta que llegue.
+const REAL_ROUTE_RETRY_MS = 4_000;
 
 // ── OFFER_ROUTE_PREVIEW ─────────────────────────────────────────────
 // Preview TEMPORAL del recorrido completo del servicio (pickup → destino)
@@ -210,6 +228,12 @@ const SIM_ROUTE_RETRY_MS = 5_000;
 // encuadrar el preview. El margen inferior es mayor: la tarjeta de oferta
 // tapa la parte baja de la pantalla.
 const OFFER_PREVIEW_CAMERA_MARGIN = { top: 72, right: 64, bottom: 320, left: 64 } as const;
+// Id del contenedor flotante de la oferta: el encuadre lee su altura REAL para
+// que la ruta quepa entera en el hueco libre del mapa (la tarjeta conserva su
+// tamaño; es la cámara la que se aparta).
+const OFFER_CARD_ELEMENT_ID = "drive-offer-card";
+/** Aire entre el borde superior de la tarjeta y el final de la ruta. */
+const OFFER_PREVIEW_CARD_GAP = 20;
 // Zoom máximo al encuadrar el preview (mismo criterio que frameRouteView).
 const OFFER_PREVIEW_CAMERA_MAX_ZOOM = 16;
 // Restaurar la cámara solo si la oferta vivió al menos este tiempo: evita
@@ -261,6 +285,10 @@ const ARRIVAL_RADIUS_METERS = 10;
 const ARRIVAL_EXIT_METERS = 20;
 // El simulador de viaje SOLO existe fuera de producción (dev local/preview).
 const DRIVE_SIM_ENABLED = getDeploymentEnvironment() !== "production";
+// Su PANEL solo se muestra en desarrollo local (drive.localhost): en staging
+// los repartidores prueban con GPS real y no deben encontrar un botón de
+// simulación en su pantalla.
+const DRIVE_SIM_UI_ENABLED = getDeploymentEnvironment() === "development";
 // ── Pin SVG ────────────────────────────────────────────────────────
 
 // Marcador del conductor (dónde está el GPS) como SVG EN LÍNEA dentro del
@@ -308,6 +336,61 @@ const ICON_BUCKET_COUNT = 360 / ICON_BUCKET_DEG;
 // gira con marker.setRotation().
 const DRIVER_MARKER_ID = "drive-driver-marker";
 const DRIVER_MARKER_HTML = driverPuckMarkup();
+
+const DEMAND_SPOT_ID = "drive-demand-spot";
+// Bandas de espera sobre la rampa de calor (morado → azul → verde → amarillo
+// → naranja → rojo): cuanto más espera el pedido, más “caliente” y amplia se ve
+// la nube.
+const DEMAND_WAIT_BANDS = [
+  { maxMinutes: 3, color: "#4B2A8A", sizeMeters: 380 },   // violeta: recién creado
+  { maxMinutes: 8, color: "#1F6FB2", sizeMeters: 420 },   // azul
+  { maxMinutes: 15, color: "#1E9E5B", sizeMeters: 470 },  // verde
+  { maxMinutes: 25, color: "#E8C51B", sizeMeters: 520 },  // amarillo
+  { maxMinutes: 40, color: "#F2711C", sizeMeters: 580 },  // naranja
+  { maxMinutes: Number.POSITIVE_INFINITY, color: "#E01B24", sizeMeters: 640 }, // rojo
+] as const;
+function demandWaitBand(waitingMinutes: number) {
+  return (
+    DEMAND_WAIT_BANDS.find((band) => waitingMinutes < band.maxMinutes) ??
+    DEMAND_WAIT_BANDS[DEMAND_WAIT_BANDS.length - 1]
+  );
+}
+
+function rgbaFromHex(hex: string, alpha: number): string {
+  const match = /^#([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!match) return `rgba(235,25,2,${alpha})`;
+  const value = parseInt(match[1], 16);
+  return `rgba(${(value >> 16) & 255},${(value >> 8) & 255},${value & 255},${alpha})`;
+}
+
+// Nube de demanda: varios lóbulos de degradado radial dentro de un marcador
+// HTML. El alfa llega a cero antes del borde, así que no se ve recorte cuadrado
+// ni anillos; `--mm-zoom-scale` la ajusta al zoom para conservar su tamaño
+// geográfico.
+const DEMAND_CLOUD_BASE_PX = 240;
+const DEMAND_CLOUD_LOBES = [
+  [120, 124, 112, 0.5],
+  [80, 104, 78, 0.34],
+  [160, 110, 84, 0.34],
+  [104, 158, 70, 0.3],
+  [160, 154, 56, 0.28],
+  [70, 150, 56, 0.28],
+  [122, 84, 66, 0.32],
+] as const;
+function demandCloudHtml(color: string): string {
+  const background = DEMAND_CLOUD_LOBES.map(
+    ([cx, cy, radius, alpha]) =>
+      `radial-gradient(circle ${radius}px at ${cx}px ${cy}px, ` +
+      `${rgbaFromHex(color, alpha)} 0%, ` +
+      `${rgbaFromHex(color, alpha * 0.55)} 45%, ` +
+      `${rgbaFromHex(color, 0)} 100%)`
+  ).join(",");
+  return (
+    `<div style="position:relative;width:${DEMAND_CLOUD_BASE_PX}px;height:${DEMAND_CLOUD_BASE_PX}px;pointer-events:none;">` +
+    `<div style="position:absolute;inset:0;transform:scale(var(--mm-zoom-scale,1));transform-origin:center;` +
+    `background:${background};filter:blur(3px);"></div></div>`
+  );
+}
 let lastDriverIconBucket: number | null = null;
 
 /**
@@ -365,15 +448,35 @@ function getMandadoAction(order: DriverOrder): { label: string; action: string; 
   }
 }
 
+/**
+ * `dispatchStatus` llega contaminado con caracteres invisibles (zero-width,
+ * braille) en algunas órdenes, así que compararlo con === nunca coincide y el
+ * repartidor se quedaba clavado en la etapa anterior. Se dejan solo letras y
+ * guiones bajos.
+ */
+function normalizeDispatchStatus(value: string | null | undefined): string {
+  return String(value ?? "").replace(/[^a-z_]/gi, "");
+}
+
 function getRestaurantAction(order: DriverOrder): { label: string; action: string; icon: React.ReactNode } {
-  switch (order.dispatchStatus) {
-    case "accepted":
-      return { label: "RECOLECCIÓN", action: "navigate_pickup", icon: <MapPin className="h-4 w-4" /> };
-    case "at_door":
-      return { label: "CONFIRMAR ENTREGA", action: "delivered", icon: <CheckCircle className="h-4 w-4" /> };
-    default:
-      return { label: "VER PEDIDO", action: "view", icon: <Package className="h-4 w-4" /> };
+  // Un pedido que ya está en `activeOrder` está ASIGNADO a este repartidor
+  // (la consulta filtra por repartidorAsignado + status shipped): su único
+  // tramo pendiente es la recolección, salvo que ya esté en la puerta. Antes,
+  // cualquier `dispatchStatus` no contemplado (p. ej. un pedido re-despachado
+  // que conservó "waiting_for_driver") caía en "view": la tarjeta y los
+  // marcadores aparecían pero SIN etapa, y por tanto sin ruta ni navegación.
+  const dispatchStatus = normalizeDispatchStatus(order.dispatchStatus);
+  if (dispatchStatus === "at_door") {
+    return { label: "CONFIRMAR ENTREGA", action: "delivered", icon: <CheckCircle className="h-4 w-4" /> };
   }
+  // Recolección YA registrada (por el repartidor en la app o por la tienda,
+  // que deja dispatchStatus="not_required"): el tramo pendiente es la entrega
+  // al cliente. Sin esto el pedido mandaba a la tienda para siempre —el
+  // "bucle" de llegada a la recolección— y nunca aparecía la ruta al cliente.
+  if (order.driverPickupCompletedAt || dispatchStatus === "not_required") {
+    return { label: "ENTREGA", action: "navigate_delivery", icon: <MapPin className="h-4 w-4" /> };
+  }
+  return { label: "RECOLECCIÓN", action: "navigate_pickup", icon: <MapPin className="h-4 w-4" /> };
 }
 
 /**
@@ -391,25 +494,44 @@ function simActionPlanFor(order: DriverOrder, stage: "at_pickup" | "at_delivery"
   const mandadoState = order.mandadoState;
 
   if (stage === "at_pickup") {
-    // Restaurante: la recolección es navegación pura, sin acción de servidor.
-    if (!isMandado) return [];
+    // Restaurante: la recolección la sella el repartidor (driverPickupCompletedAt).
+    if (!isMandado) return ["picked_up"];
     if (mandadoState === "assigned") return ["pickup_arrival", "picked_up"];
     if (mandadoState === "pickup_arrival") return ["picked_up"];
     return []; // Ya recogido (en_route o posterior): nada que hacer.
   }
+
+  // Entrega con NIP: el simulador solo marca la llegada. Quien cierra la
+  // entrega es el código que ingresa el repartidor (formulario); intentar el
+  // "delivered" aquí haría que el servidor lo rechazara y detendría el viaje.
+  if (order.requiresDeliveryPin) return ["destination_arrival"];
 
   if (isMandado) {
     if (mandadoState === "en_route") return ["destination_arrival", "delivered"];
     if (mandadoState === "destination_arrival") return ["delivered"];
     return [];
   }
-  if (order.dispatchStatus === "at_door") return ["delivered"];
+  if (normalizeDispatchStatus(order.dispatchStatus) === "at_door") return ["delivered"];
   return ["destination_arrival", "delivered"];
 }
 
 /**
  * Verifica que las coordenadas sean válidas (no NaN, no 0,0).
  */
+/** Distancia en línea recta (km) entre dos puntos, redondeada a 0.1 km. */
+function distanceKm(
+  a: { lat: number; lng: number },
+  b: { lat: number; lng: number }
+): number {
+  const toRad = (value: number) => (value * Math.PI) / 180;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const s =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return Math.round(6371 * 2 * Math.atan2(Math.sqrt(s), Math.sqrt(1 - s)) * 10) / 10;
+}
+
 function hasValidCoords(lat: number, lng: number): boolean {
   return Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0);
 }
@@ -660,7 +782,7 @@ function createDriveCameraSink(map: MapboxMapInstance): CameraSink {
           ...(cmd.zoom != null ? { zoom: cmd.zoom } : {}),
           ...(cmd.pitch != null ? { pitch: cmd.pitch } : {}),
           ...(cmd.padding ? { padding: cmd.padding } : {}),
-          duration: 450,
+          duration: cmd.duration ?? 450,
           essential: true,
         });
       }
@@ -718,13 +840,23 @@ function frameOfferPreview(
   // Aire alrededor del recorrido (misma proporción que frameRouteView).
   const latPad = (maxLat - minLat) * CAMERA_PADDING;
   const lngPad = (maxLng - minLng) * CAMERA_PADDING;
+  // Área realmente tapada por la tarjeta: del borde superior de la tarjeta al
+  // borde inferior de la pantalla (incluye su separación del fondo).
+  const card = document.getElementById(OFFER_CARD_ELEMENT_ID);
+  const cardCovered = card
+    ? window.innerHeight - card.getBoundingClientRect().top
+    : 0;
+  const bottomPadding = Math.max(
+    OFFER_PREVIEW_CAMERA_MARGIN.bottom,
+    Math.round(cardCovered + OFFER_PREVIEW_CARD_GAP)
+  );
   map.fitBounds(
     [
       [minLng - lngPad, minLat - latPad],
       [maxLng + lngPad, maxLat + latPad],
     ],
     {
-      padding: OFFER_PREVIEW_CAMERA_MARGIN,
+      padding: { ...OFFER_PREVIEW_CAMERA_MARGIN, bottom: bottomPadding },
       maxZoom: OFFER_PREVIEW_CAMERA_MAX_ZOOM,
       bearing: 0,
       pitch: 0,
@@ -770,6 +902,48 @@ function formatMetersShort(meters: number): string {
   }
   return `${(m / 1000).toFixed(1)} km`;
 }
+
+// ── Oferta de demostración (solo ajustes de UI) ────────────────────
+// Las ofertas reales duran ~12 s. Con `?ofertaDemo=1` se pinta una oferta de
+// ejemplo cuyo deadline se renueva cada 12 s: el contador se comporta como el
+// de una oferta real pero la tarjeta NUNCA desaparece. Solo en desarrollo.
+// Continuidad espera → oferta: la línea de espera se sostiene este tiempo
+// después de que llega la oferta, y solo entonces se hace el relevo en la
+// tarjeta y en el mapa.
+const OFFER_REVEAL_DELAY_MS = 2400;
+
+/** Rótulo del botón de aceptar: misma espera animada que "Conectar" (letras
+ *  con aurora + vaivén), al mismo ritmo lento. */
+const ACCEPT_LABEL = "Aceptar";
+const ACCEPT_LABEL_PERIOD_S = 8.5;
+
+const DEMO_OFFER_BASE: Omit<DriverOffer, "offerExpiresAt" | "serverNow"> = {
+  orderNumber: "DEMO-4821",
+  serviceKind: "restaurant",
+  orderType: "delivery",
+  storeName: "Taquería El Fogón",
+  destLabel: "Av. Juárez 245, Centro",
+  storeLat: 25.7922,
+  storeLng: -100.3251,
+  destLat: 25.8015,
+  destLng: -100.3178,
+  routeKm: 3.6,
+  etaMinutes: 12,
+  paymentLabel: "Efectivo",
+  totalPrice: 248,
+  driverPayout: 45.5,
+  storeImageUrl: null,
+  storeAddress: "Blvd. Díaz Ordaz 120, Col. Vista Hermosa",
+  storeZone: "San Nicolás de los Garza",
+  destZone: "General Escobedo",
+  offerStatus: "active",
+  offerId: "demo-offer",
+  offerCreatedAt: null,
+  offerDeliveryDeadlineAt: null,
+  offerShownAt: null,
+  mandadoOriginLabel: null,
+  mandadoDestinationLabel: null,
+};
 
 // ── Main component ─────────────────────────────────────────────────
 
@@ -834,12 +1008,25 @@ export default function DrivePage() {
 
 
   const [actionLoading, setActionLoading] = useState<string | null>(null);
+  // Cerrojo SÍNCRONO de las acciones de la oferta (Aceptar / X). `actionLoading`
+  // es estado de React y sólo deshabilita el botón en el siguiente render, así
+  // que dos toques dentro del mismo frame podían lanzar dos POST. Este ref se
+  // marca ANTES del fetch y se libera en el `finally`. El servidor sigue siendo
+  // la autoridad final: un segundo "accept" ya asignado devuelve éxito sin
+  // repetir efectos (decideOfferAcceptance → alreadyAssigned).
+  const offerActionInFlightRef = useRef<Set<string>>(new Set());
   // Error de la última acción de etapa (recogí / entregué / NIP). Se muestra
   // en el panel de detalles y se limpia al iniciar otra.
   const [stageActionError, setStageActionError] = useState<string | null>(null);
   // Altura visible del bottom sheet COLAPSADO (px). La hoja la reporta para
   // anclar los controles de cámara justo encima, incluso al expandir.
   const [tripSheetCollapsedHeight, setTripSheetCollapsedHeight] = useState<number | null>(null);
+  // Altura VISIBLE real de la tarjeta de pedido (colapsada o expandida). La
+  // hoja la reporta en cada frame del drag: el botón "Centrar" se dibuja
+  // siempre justo encima, nunca tapado por la tarjeta abierta.
+  const [tripSheetVisibleHeight, setTripSheetVisibleHeight] = useState<number | null>(null);
+  // Altura de la Hoja de ruta mientras está abierta (0 = cerrada).
+  const [routeSheetVisibleHeight, setRouteSheetVisibleHeight] = useState(0);
   // Estado EXPANDIDO de la hoja (la hoja lo reporta). La página lo usa para
   // la regla de distancia única: al expandir, la barra oculta la distancia.
   // IMPORTANTE: declarado ANTES de los early returns (Rules of Hooks).
@@ -868,6 +1055,10 @@ export default function DrivePage() {
   // las secciones Notificaciones y Wallet (placeholders). Solo se ofrece
   // cuando NO hay viaje activo (desconectado o disponible).
   const [homeOpen, setHomeOpen] = useState(false);
+  // Pantalla de espera (conectado, sin pedido ni oferta): usa el MISMO sheet
+  // que la tarjeta de pedido. Estas alturas lo anclan bajo el botón "Centrar".
+  const [waitingSheetCollapsedHeight, setWaitingSheetCollapsedHeight] = useState<number | null>(null);
+  const [waitingSheetVisibleHeight, setWaitingSheetVisibleHeight] = useState(0);
   // Si mientras el Home está abierto llega un viaje u oferta, se cierra solo:
   // el repartidor debe volver al mapa para atenderlo.
   const activeWorkRef = useRef(0);
@@ -1080,6 +1271,12 @@ export default function DrivePage() {
   // destino. Si la API falla o aún no hay ruta, roadRoute es null y NO se
   // dibuja ninguna línea (nunca una línea recta entre los dos puntos).
   const [roadRoute, setRoadRoute] = useState<RoadRoute | null>(null);
+  // Contador de reintento de la ruta REAL (ver efecto de abajo). Cambia de
+  // valor cada REAL_ROUTE_RETRY_MS mientras el tramo vigente no tenga
+  // geometría, y re-dispara la petición aunque el GPS no se mueva.
+  const [routeRetryTick, setRouteRetryTick] = useState(0);
+  /** Último tick de reintento ya aplicado como `force` (ver efecto de ruta). */
+  const routeForceTickRef = useRef(0);
   const prevNavKeyRef = useRef<string | null>(null);
   /** Último destino para el que el SIMULADOR ya pidió la ruta (ver más abajo). */
   const simRouteKeyRef = useRef<string | null>(null);
@@ -1091,6 +1288,81 @@ export default function DrivePage() {
   // Todo en estado local: entrega una posición simulada y una etapa override
   // al MISMO pipeline que usa el GPS real (currentLocation / roadRoute /
   // barra / cámara), sin tocar dispatch, Sanity ni el estado del pedido.
+  // Solo con `?ofertaDemo=1` en desarrollo: renueva el deadline cada 12 s para
+  // que la tarjeta de oferta se pueda ajustar sin que expire y desaparezca.
+  const [demoOfferEnabled] = useState(
+    () =>
+      process.env.NODE_ENV !== "production" &&
+      typeof window !== "undefined" &&
+      new URLSearchParams(window.location.search).has("ofertaDemo")
+  );
+  // `?ofertaDemo=1&servicio=mandado` pinta la oferta como mandado, para revisar
+  // la etiqueta y los textos de esa rama sin esperar un pedido real.
+  const [demoServiceKind] = useState<"restaurant" | "mandado">(() =>
+    process.env.NODE_ENV !== "production" &&
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("servicio") === "mandado"
+      ? "mandado"
+      : "restaurant"
+  );
+  const [demoOfferDeadline, setDemoOfferDeadline] = useState(0);
+  useEffect(() => {
+    if (!demoOfferEnabled) return;
+    const renew = () => setDemoOfferDeadline(Date.now() + 12_000);
+    renew();
+    const timer = setInterval(renew, 12_000);
+    return () => clearInterval(timer);
+  }, [demoOfferEnabled]);
+
+  // Oferta de demostración: sustituye a la del servidor cuando el ajuste está
+  // activo, así la tarjeta se puede revisar sin depender de un pedido real.
+  const demoOffer: DriverOffer | null =
+    demoOfferEnabled && demoOfferDeadline > 0
+      ? {
+          ...DEMO_OFFER_BASE,
+          ...(demoServiceKind === "mandado"
+            ? {
+                serviceKind: "mandado" as const,
+                storeName: "Mandado",
+                storeImageUrl: null,
+                storeAddress: "Av. Emiliano Zapata 45, Col. Centro",
+                storeZone: "General Escobedo",
+                mandadoOriginLabel: "Av. Emiliano Zapata 45, Col. Centro",
+                destLabel: "Calle Hidalgo 12, Col. San Miguel",
+                routeKm: 5.2,
+                etaMinutes: 18,
+              }
+            : {}),
+          offerExpiresAt: new Date(demoOfferDeadline).toISOString(),
+          serverNow: new Date().toISOString(),
+        }
+      : null;
+  // Oferta que está por entrar (real o de demostración).
+  const incomingOffer = demoOffer ?? state?.offer ?? null;
+
+  // ── Relevo espera → oferta ───────────────────────────────────────
+  // La tarjeta de oferta NO aparece en el mismo frame en que llega: la espera
+  // se sostiene `OFFER_REVEAL_DELAY_MS` y después se hace el cambio. La clave
+  // es el `offerId` (no el deadline), así el polling no reinicia la espera.
+  const incomingOfferKey = incomingOffer
+    ? incomingOffer.offerId ?? incomingOffer.orderNumber
+    : null;
+  const [revealedOfferKey, setRevealedOfferKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (!incomingOfferKey) {
+      setRevealedOfferKey(null);
+      return;
+    }
+    if (revealedOfferKey === incomingOfferKey) return;
+    const timer = window.setTimeout(
+      () => setRevealedOfferKey(incomingOfferKey),
+      OFFER_REVEAL_DELAY_MS
+    );
+    return () => window.clearTimeout(timer);
+  }, [incomingOfferKey, revealedOfferKey]);
+  const offerRevealActive =
+    incomingOfferKey !== null && revealedOfferKey === incomingOfferKey;
+
   const sim = useDriveSimulator({
     enabled: DRIVE_SIM_ENABLED,
     origin: realLocation,
@@ -1127,6 +1399,38 @@ export default function DrivePage() {
     if (sim.active && sim.simLocation) return sim.simLocation;
     return realLocation ?? DEFAULT_CENTER;
   }, [sim.active, sim.simLocation, realLocation]);
+
+  // Aviso de demanda cercana: si hay pedidos esperando repartidor en la zona
+  // donde está el conductor, el Home lo anuncia con el nombre del lugar.
+  const nearbyDemandLabel = useMemo<string | null>(() => {
+    let best: { label: string; distance: number } | null = null;
+    for (const spot of state?.demandSpots ?? []) {
+      const distance = haversineMeters(currentLocation, spot);
+      if (distance > DEMAND_ALERT_RADIUS_METERS) continue;
+      const label = spot.label?.trim();
+      if (!label) continue;
+      if (!best || distance < best.distance) best = { label, distance };
+    }
+    return best?.label ?? null;
+  }, [currentLocation, state?.demandSpots]);
+
+  // Punto del conductor en la vista previa del Home: deja ver que el encuadre
+  // está centrado en su posición real.
+  const homePreviewMarkers = useMemo<MapboxMapMarker[]>(() => {
+    return [
+      {
+        id: "home-preview-driver",
+        lat: currentLocation.lat,
+        lng: currentLocation.lng,
+        html:
+          '<div style="width:20px;height:20px;border-radius:50%;background:#2B82F6;' +
+          'border:3px solid #ffffff;box-shadow:0 0 0 6px rgba(43,130,246,0.25),' +
+          '0 1px 4px rgba(0,0,0,0.45);"></div>',
+        anchor: "center",
+        zIndex: 20,
+      },
+    ];
+  }, [currentLocation.lat, currentLocation.lng]);
 
   // Posición VISUAL del vehículo: la interpolada por el loop rAF de seguimiento
   // (la que dibuja el puck y ancla la cámara). Es la única referencia de
@@ -1180,6 +1484,9 @@ export default function DrivePage() {
       setRoadRoute(null);
       prevNavKeyRef.current = navKey;
       simRouteKeyRef.current = null;
+      // El tramo nuevo merece un primer intento que no herede la caché de
+      // fallos del tramo anterior (ver `force` más abajo).
+      routeForceTickRef.current = 0;
     }
     if (!navTarget || !mapsLoaded) {
       return;
@@ -1213,18 +1520,24 @@ export default function DrivePage() {
     }
 
     if (!driverHasLocation) return;
-    let cancelled = false;
+    // El primer intento de cada reintento omite la caché de fallos de routing
+    // (`force`): un fallo transitorio de Directions no debe dejar el tramo sin
+    // línea durante el minuto que esa caché lo recuerda. Los ticks de GPS
+    // posteriores vuelven a la caché normal (sin multiplicar llamadas).
+    const force = routeRetryTick > 0 && routeForceTickRef.current !== routeRetryTick;
+    if (force) routeForceTickRef.current = routeRetryTick;
     markDrive("route-request");
-    getRoadRoute(currentLocation, navTarget).then((route) => {
-      if (!cancelled) {
-        markDrive("route-ready");
-        measureDrive("route", "route-request", "route-ready");
-        setRoadRoute(route);
-      }
+    // Sin cleanup que cancele: cada tick de GPS (y cada reintento) re-dispara
+    // este efecto, y descartar la respuesta en vuelo hacía que una petición
+    // más lenta que el tick no se aplicara NUNCA. La respuesta se aplica solo
+    // si sigue siendo el tramo vigente; si no, se ignora.
+    getRoadRoute(currentLocation, navTarget, force).then((route) => {
+      if (prevNavKeyRef.current !== navKey) return; // tramo cambiado
+      if (!route) return; // fallo: lo resuelve el reintento programado
+      markDrive("route-ready");
+      measureDrive("route", "route-request", "route-ready");
+      setRoadRoute(route);
     });
-    return () => {
-      cancelled = true;
-    };
   }, [
     currentLocation,
     realLocation,
@@ -1234,7 +1547,22 @@ export default function DrivePage() {
     sim.active,
     sim.simLocation,
     roadRoute,
+    routeRetryTick,
   ]);
+
+  // Reintento de la ruta real: mientras el destino vigente no tenga geometría
+  // (petición fallida, sin respuesta o descartada por cambio de tramo) se
+  // vuelve a pedir cada REAL_ROUTE_RETRY_MS. Se detiene en cuanto la ruta del
+  // tramo actual existe, al cambiar de etapa o al desaparecer el pedido.
+  useEffect(() => {
+    if (sim.active || !mapsLoaded || !navTarget || !driverHasLocation) return;
+    if (routeTargets(roadRoute, navTarget)) return;
+    const timer = window.setTimeout(
+      () => setRouteRetryTick((tick) => tick + 1),
+      REAL_ROUTE_RETRY_MS
+    );
+    return () => window.clearTimeout(timer);
+  }, [sim.active, mapsLoaded, navTarget, driverHasLocation, roadRoute, routeRetryTick]);
 
   // Al detener el simulador se permite volver a pedir la ruta en el próximo
   // intento (la marca por destino se limpia).
@@ -1295,6 +1623,10 @@ export default function DrivePage() {
         : navPhase === "at_delivery"
           ? "destination_arrival"
           : null;
+    // Restaurantes: no existe llegada a recolección en el despacho (accepted →
+    // at_door). El pedido no se marca solo: lo sella el repartidor al
+    // confirmar la recolección con el deslizador.
+    if (action === "pickup_arrival" && activeOrder.serviceKind !== "mandado") return;
     const target =
       navPhase === "at_pickup" ? pickupPoint : navPhase === "at_delivery" ? deliveryPoint : null;
     if (!action || !target) return;
@@ -1443,6 +1775,9 @@ export default function DrivePage() {
   // Fase 1-A: instante del gesto REAL que sacó del seguimiento (única causa
   // de reentrada temporizada). Sin gesto, nunca se re-entra solo.
   const gestureExitAtRef = useRef<number | null>(null);
+  // Deslizamiento de regreso en curso (auto-return al conducir): mientras no
+  // sea null, la cámara la manda la animación y el loop NO debe escribir.
+  const followGlideRef = useRef<{ timer: ReturnType<typeof setTimeout> } | null>(null);
   // Fase 1-B: latido del loop persistente (performance.now() del último
   // tick) y último error capturado (el loop ya no muere en silencio).
   const followLoopHeartbeatRef = useRef<number | null>(null);
@@ -1577,6 +1912,14 @@ export default function DrivePage() {
   const offRouteStreakRef = useRef(0);
   const offRouteSinceRef = useRef<number | null>(null);
   const [followDriver, setFollowDriver] = useState(true);
+  // Al empezar un viaje simulado la cámara vuelve al modo navegación: aunque
+  // el usuario haya paneado el mapa antes, el recorrido debe verse como una
+  // conducción real (heading-up, inclinada y con el puck en el tercio
+  // inferior), no como un punto deslizándose sobre una línea.
+  const simActiveForCamera = sim.active;
+  useEffect(() => {
+    if (simActiveForCamera) setFollowDriver(true);
+  }, [simActiveForCamera]);
   // Ancla de cámara adelantada al zoom base (m se multiplica por 2^(Δzoom)):
   // mantiene al conductor en el tercio inferior en cualquier nivel de zoom,
   // incluida la apertura antes de maniobras.
@@ -1647,7 +1990,8 @@ export default function DrivePage() {
       getGpsHeading: () => gpsHeadingRef.current,
       getSpeedMps: () =>
         simRef.current.active
-          ? SIM_BASE_METERS_PER_SECOND * simRef.current.speed
+          ? (simRef.current.speedMps ??
+            SIM_BASE_METERS_PER_SECOND * simRef.current.speed)
           : (movementSpeedRef.current ?? 0),
       getMovementHeading: () => movementHeadingRef.current,
       // Fase 4-A: curso con su edad real. El resolvedor lo usa fresco (≤3 s
@@ -1968,6 +2312,13 @@ export default function DrivePage() {
       cancelAnimationFrame(followRafRef.current);
       followRafRef.current = null;
     }
+    // Al cancelar el seguimiento, un deslizamiento de regreso pendiente ya no
+    // debe arrancar el loop (p. ej. llega una oferta y el preview toma la
+    // cámara).
+    if (followGlideRef.current) {
+      clearTimeout(followGlideRef.current.timer);
+      followGlideRef.current = null;
+    }
     // Fase 5-A: al reanudar no debe aplicarse un dt enorme del parón (la
     // estima avanzaría varios metros en un cuadro). El primer cuadro nuevo usa
     // `frameScale`.
@@ -2164,16 +2515,20 @@ export default function DrivePage() {
   const exitFollowMode = useCallback(() => {
     setFollowDriver(false);
     centerOnGpsRef.current = false;
+    // cancelFollowLoop también descarta el deslizamiento de regreso pendiente:
+    // el usuario tomó el control, así que el loop no debe arrancar solo.
     cancelFollowLoop();
     stopHeadingAnimation();
+    const heading = visualHeadingRef.current;
     visualHeadingRef.current = null;
-    // Norte arriba: la flecha vuelve a rotación absoluta 0 (apunta al norte).
-    applyDriverMarkerIcon(driverMarkerRef.current, 0, null);
-    const map = mapRef.current;
-    // Norte arriba y sin tilt: vista de exploración tras el gesto del usuario.
-    if (map && map.getBearing?.()) {
-      moveMapCamera(map, { heading: 0, tilt: 0 });
-    }
+    // NOTA: aquí NO se toca la cámara. Antes se forzaba norte-arriba con un
+    // `jumpTo({ bearing: 0, pitch: 0 })` dentro del propio `dragstart`/
+    // `rotatestart`: el mapa giraba bajo el dedo del repartidor y rotar o
+    // inclinarlo “no se acomodaba” (el gesto se deshacía al instante). Ahora
+    // la vista queda exactamente como la dejó el usuario.
+    // La flecha pasa a rotación ABSOLUTA (sin heading de mapa): conserva el
+    // rumbo real del conductor aunque el mapa quede girado.
+    applyDriverMarkerIcon(driverMarkerRef.current, heading ?? 0, null);
   }, [cancelFollowLoop, stopHeadingAnimation]);
 
   const handleMapLoad = useCallback(
@@ -2414,6 +2769,9 @@ export default function DrivePage() {
       cancelFollowLoop();
       return;
     }
+    // Regreso en curso (auto-return al conducir): la animación de cámara manda.
+    // El loop arranca al terminar el deslizamiento, sin saltar al primer frame.
+    if (followGlideRef.current) return;
     const withRoute = Boolean(
       navTarget && roadRoute?.path && roadRoute.path.length >= 2
     );
@@ -2747,8 +3105,9 @@ export default function DrivePage() {
   // control (sección 4) y este estado simplemente se destruye.
   useEffect(() => {
     if (!mapsLoaded) return;
-    // `offer` se lee de state: el alias de render se declara más abajo.
-    const currentOffer = state?.offer ?? null;
+    // La previsualización (pines, ruta y encuadre) entra JUNTO con la tarjeta:
+    // si el mapa se moviera antes, la espera que sigue en pantalla mentiría.
+    const currentOffer = offerRevealActive ? incomingOffer : null;
     const key = currentOffer ? currentOffer.offerId ?? currentOffer.orderNumber : null;
 
     // ── Oferta visible → activar / actualizar preview ──
@@ -2860,7 +3219,7 @@ export default function DrivePage() {
     // se movió; animar de vuelta es un salto innecesario (sección 13).
     if (Date.now() - ending.startedAt < OFFER_PREVIEW_RESTORATION_MIN_MS) return;
     restoreCameraAfterOffer(currentLocation, ending.previousCamera);
-  }, [state, mapsLoaded, mapReady, currentLocation, followDriver, cancelFollowLoop, markInternalZoom, restoreCameraAfterOffer, requestOfferPreviewRoute]);
+  }, [state, offerRevealActive, mapsLoaded, mapReady, currentLocation, followDriver, cancelFollowLoop, markInternalZoom, restoreCameraAfterOffer, requestOfferPreviewRoute]);
 
   // ── Controles de cámara ─────────────────────────────────────────
 
@@ -2945,13 +3304,95 @@ export default function DrivePage() {
     enterFollowCamera();
   }, [enterFollowCamera]);
 
-  // ── Reanudación del seguimiento: SIN temporizador por velocidad ──
-  // Fase 1-A: la reanudación automática cada ≤5 s al "volver a conducir" era
-  // el motor del ciclo entrar→matar→entrar (la cámara programática disparaba
-  // rotatestart y mataba el follow, y la velocidad lo resucitaba). Ahora el
-  // seguimiento solo se recupera por: inicio de navegación, botón de
-  // localizar, o UN ÚNICO temporizador tras un gesto real del usuario
-  // (AUTO_REENTER_MS = 30 s, ver lib/drive/camera-controller.ts).
+  // ── Regreso SUAVE a la ruta tras explorar el mapa ──
+  // Un solo `easeTo` lleva la cámara de la vista explorada a la vista de
+  // conducción (posición del repartidor al 72 % del área visible, rumbo del
+  // viaje, inclinación y zoom de navegación). El loop rAF arranca al terminar
+  // la animación: sin salto y sin dos escritores de cámara a la vez.
+  const resumeFollowDriving = useCallback(() => {
+    const map = mapRef.current;
+    const position = currentLocationRef.current;
+    if (!map || !position) return;
+    const withRoute = Boolean(
+      navTarget && roadRoute?.path && roadRoute.path.length >= 2
+    );
+    const heading = headingResolverRef.current ? headingResolverRef.current() : null;
+    // El vehículo visual parte de la posición REAL: la animación y el loop
+    // comparten el mismo punto de partida (sin desplazamiento fantasma).
+    visualPosRef.current = position;
+    lastFollowPosRef.current = position;
+    setFollowTargetNow(position);
+    setDriverMarkerPosition(driverMarkerRef.current, position);
+    lastZoomRef.current = null;
+    markInternalZoom();
+    applyCameraCommand(createDriveCameraSink(map), {
+      center: position,
+      ...(heading != null ? { heading } : {}),
+      ...(withRoute ? { pitch: NAV_PITCH_BASE } : { pitch: 0 }),
+      zoom: NAV_ZOOM_BASE,
+      padding: getDriveAnchorPadding(map),
+      animate: true,
+      duration: FOLLOW_GLIDE_MS,
+      origin: "programmatic",
+    });
+    if (heading != null) {
+      applyHeading(heading);
+      // La cámara del loop arranca YA alineada con el rumbo mostrado por la
+      // animación: al terminar el glide no hay una segunda rotación.
+      visualCameraHeadingRef.current.current = heading;
+      visualCameraHeadingRef.current.lastTs = performance.now();
+    }
+    setFollowDriver(true);
+    if (followGlideRef.current) clearTimeout(followGlideRef.current.timer);
+    const timer = setTimeout(() => {
+      followGlideRef.current = null;
+      // Si el repartidor volvió a tocar el mapa durante el deslizamiento, el
+      // gesto manda: no se arranca el loop.
+      if (!followDriverRef.current) return;
+      if (withRoute) ensureFollowLoop();
+    }, FOLLOW_GLIDE_MS);
+    followGlideRef.current = { timer };
+  }, [
+    navTarget,
+    roadRoute,
+    applyHeading,
+    ensureFollowLoop,
+    markInternalZoom,
+    setFollowTargetNow,
+  ]);
+
+  // ── Reanudación automática al VOLVER A CONDUCIR ──
+  // Requisito del repartidor: si movió el mapa para explorar y tiene un
+  // servicio activo, al empezar a conducir la cámara regresa sola a la ruta
+  // (deslizamiento suave, no salto). Solo cuenta la velocidad SOSTENIDA: un
+  // temblor de GPS o un semáforo no arrancan el seguimiento.
+  useEffect(() => {
+    if (followDriver || offerPreviewActive || !driverHasLocation) return;
+    if (!navigatingWithRoute) return;
+    if (gestureExitAtRef.current == null) return;
+    let movingTicks = 0;
+    const id = setInterval(() => {
+      const speed = simRef.current.active
+        ? SIM_BASE_METERS_PER_SECOND * simRef.current.speed
+        : (movementSpeedRef.current ?? 0);
+      movingTicks = speed >= MOVING_SPEED_MPS ? movingTicks + 1 : 0;
+      if (movingTicks < DRIVE_RESUME_CHECKS) return;
+      clearInterval(id);
+      gestureExitAtRef.current = null;
+      resumeFollowDriving();
+    }, DRIVE_RESUME_TICK_MS);
+    return () => clearInterval(id);
+  }, [
+    followDriver,
+    offerPreviewActive,
+    driverHasLocation,
+    navigatingWithRoute,
+    resumeFollowDriving,
+  ]);
+
+  // ── Reanudación temporizada (respaldo) ──
+  // Si el repartidor no vuelve a conducir (esperando en el local), el
+  // seguimiento regresa igualmente tras AUTO_REENTER_MS desde el gesto.
   useEffect(() => {
     if (followDriver || offerPreviewActive || !driverHasLocation) return;
     const exitTs = gestureExitAtRef.current;
@@ -3044,7 +3485,11 @@ export default function DrivePage() {
           maneuver,
           maneuverDistance,
           recalculating: isRecalculating,
-          waiting: !guidance && sim.active,
+          // "Calculando ruta…" también con GPS real, pero SOLO mientras falte
+          // la geometría: sin ella no hay instrucción y el texto por defecto
+          // ocultaba que la ruta seguía en camino. Con ruta y sin fix preciso
+          // se mantiene la instrucción (guidance vuelve null por el fix).
+          waiting: !guidance && !roadRoute,
           variant,
         };
       case "at_pickup":
@@ -3068,7 +3513,7 @@ export default function DrivePage() {
           maneuver,
           maneuverDistance,
           recalculating: isRecalculating,
-          waiting: !guidance && sim.active,
+          waiting: !guidance && !roadRoute,
           variant,
         };
       case "at_delivery":
@@ -3225,6 +3670,13 @@ export default function DrivePage() {
   // rechaza (p. ej. la entrega requiere NIP), se muestra el error TAL CUAL y
   // se detiene: nunca se finge un éxito que el backend no confirmó.
   const simCommittedRef = useRef<Set<string>>(new Set());
+  // Espejo de "Completar pedido real" para la secuencia en vuelo: es lo ÚNICO
+  // que puede interrumpirla. Un cambio de etapa (p. ej. confirmar en el punto
+  // desde el deslizador y seguir el viaje) NO debe dejar las acciones a medias
+  // —el servidor ya recibió la primera— ni repetirlas: la marca previa lo
+  // impide.
+  const simCommitRef = useRef(simCommitOrders);
+  simCommitRef.current = simCommitOrders;
   useEffect(() => {
     if (!sim.active || !simCommitOrders || !activeOrder) return;
     const stage = sim.stage;
@@ -3237,11 +3689,10 @@ export default function DrivePage() {
     if (simCommittedRef.current.has(key)) return;
     simCommittedRef.current.add(key);
 
-    let cancelled = false;
     void (async () => {
       for (const action of plan) {
         const result = await postDriverAction(action, orderNumber);
-        if (cancelled) return;
+        if (!simCommitRef.current) return;
         if (!result.ok) {
           // El servidor rechazó la acción real (p. ej. entrega con NIP
           // expirado): se DETIENE la simulación y se muestra el error tal
@@ -3261,10 +3712,6 @@ export default function DrivePage() {
       }
       await refetch();
     })();
-
-    return () => {
-      cancelled = true;
-    };
   }, [sim.active, sim.stage, simCommitOrders, activeOrder, postDriverAction, refetch]);
 
   // Al detener la simulación se limpian las marcas de acciones ya ejecutadas:
@@ -3296,20 +3743,53 @@ export default function DrivePage() {
   }, []);
 
   const handleStageAction = useCallback(async (): Promise<boolean> => {
-    // Con "Completar pedido real" apagado el simulador solo muestra estados;
-    // nunca muta el pedido real.
-    if (sim.active && !simCommitOrders) {
-      setStageActionError("Desactiva el simulador para confirmar la acción real.");
+    if (!activeOrder || !orderAction) return false;
+    // ── SIMULADOR: el viaje es suyo ───────────────────────────────
+    // Con la simulación activa la confirmación avanza la ETAPA SIMULADA, no
+    // el pedido: al llegar a un punto el viaje se queda detenido y este
+    // deslizaje es lo que lo continúa (antes se intentaba ejecutar la acción
+    // real, que en un pedido de restaurante no existe —"navigate_pickup"— y
+    // el deslizador volvía a su sitio sin ningún efecto). Las acciones reales
+    // las ejecuta el efecto de commit ("Completar pedido real").
+    if (sim.active) {
+      const simStage = sim.stage;
+      if (simStage === "at_pickup") {
+        setStageActionError(null);
+        simRef.current.continueTrip();
+        return true;
+      }
+      if (simStage === "at_delivery") {
+        setStageActionError(null);
+        // Con "Completar pedido real" encendido la entrega real ya está en
+        // curso (efecto de commit) y el viaje se cierra solo al desaparecer
+        // el pedido; cerrar la etapa aquí abortaría esa petición.
+        if (!simCommitOrders) simRef.current.continueTrip();
+        return true;
+      }
+      setStageActionError("Activa la simulación en un punto del viaje.");
       return false;
     }
-    if (!activeOrder || !orderAction) return false;
-    const stageActions = new Set(["picked_up", "delivered"]);
-    if (!stageActions.has(orderAction.action)) return false;
+    // La acción del pedido es de NAVEGACIÓN ("ve a la recolección/entrega").
+    // En el punto, confirmar significa la transición equivalente: recogí /
+    // entregué. Para mandados la acción ya viene siendo picked_up/delivered;
+    // para restaurantes la etapa es navegación pura y aquí se traduce (antes
+    // el deslizador salía sin hacer nada y el viaje se quedaba en bucle en la
+    // tienda).
+    const stageAction =
+      orderAction.action === "navigate_pickup"
+        ? "picked_up"
+        : orderAction.action === "navigate_delivery"
+          ? "delivered"
+          : orderAction.action;
+    if (stageAction !== "picked_up" && stageAction !== "delivered") {
+      setStageActionError("Este paso no se confirma desde la app.");
+      return false;
+    }
 
     setActionLoading(activeOrder.orderNumber);
     setStageActionError(null);
     try {
-      let result = await postDriverAction(orderAction.action, activeOrder.orderNumber);
+      let result = await postDriverAction(stageAction, activeOrder.orderNumber);
       // Auto-recuperación: si el deslizaje ganó la carrera a la geocerca y
       // la llegada aún no estaba marcada (guarda "Acción no válida en estado
       // …"), marca la llegada y reintenta UNA vez la confirmación. Las demás
@@ -3319,17 +3799,17 @@ export default function DrivePage() {
         result.error?.includes("Acción no válida en estado")
       ) {
         const arriveAction =
-          orderAction.action === "picked_up" ? "pickup_arrival" : "destination_arrival";
+          stageAction === "picked_up" ? "pickup_arrival" : "destination_arrival";
         const arrival = await postDriverAction(arriveAction, activeOrder.orderNumber);
         if (arrival.ok) {
-          result = await postDriverAction(orderAction.action, activeOrder.orderNumber);
+          result = await postDriverAction(stageAction, activeOrder.orderNumber);
         }
       }
       if (!result.ok) {
         setStageActionError(result.error ?? "No se pudo completar la acción.");
         return false;
       }
-      if (orderAction.action === "delivered") {
+      if (stageAction === "delivered") {
         // Snapshot ANTES del refetch: con la entrega confirmada la orden
         // deja de aparecer en /api/driver/state.
         setLastDelivered({ order: activeOrder, at: Date.now() });
@@ -3339,7 +3819,7 @@ export default function DrivePage() {
     } finally {
       setActionLoading(null);
     }
-  }, [activeOrder, orderAction, postDriverAction, refetch, sim.active, simCommitOrders]);
+  }, [activeOrder, orderAction, postDriverAction, refetch, sim.active, sim.stage, simCommitOrders]);
 
   /**
    * Entrega con NIP (Entrega segura): valida server-side con el mismo gate
@@ -3433,6 +3913,11 @@ export default function DrivePage() {
 
   const handleOffer = useCallback(
     async (action: "accept" | "reject", orderNumber: string) => {
+      // Un toque = una petición. Si ya hay una acción en vuelo para esta
+      // oferta, el segundo toque se ignora (antes de tocar el estado).
+      const inFlightKey = `offer-${orderNumber}`;
+      if (offerActionInFlightRef.current.has(inFlightKey)) return;
+      offerActionInFlightRef.current.add(inFlightKey);
       // Mark that user initiated an action → suppress expiration detection
       actionJustCompletedRef.current = true;
       if (action === "accept") {
@@ -3451,6 +3936,7 @@ export default function DrivePage() {
         });
         await refetch();
       } finally {
+        offerActionInFlightRef.current.delete(inFlightKey);
         actionJustCompletedRef.current = false;
         resetAction();
         setActionLoading(null);
@@ -3464,6 +3950,61 @@ export default function DrivePage() {
   // props de capas se memorizan para que los ticks del simulador/GPS no vuelvan
   // a procesar la geometría estática de las rutas en Mapbox.
   const pinVariants = getDestinationPinVariants();
+  // ORIGEN del trayecto: badge con el logo del negocio (o el de mandados). Se
+  // resuelve igual para la ruta activa y para la vista previa de la oferta.
+  const startPinFor = useCallback(
+    (src: { storeImageUrl: string | null; serviceKind: "restaurant" | "mandado" }) => {
+      const isMandado = src.serviceKind === "mandado";
+      const logo = src.storeImageUrl ?? (isMandado ? "/repartidor.png" : null);
+      return { logo, contain: isMandado && !src.storeImageUrl };
+    },
+    []
+  );
+  // Nubes de demanda: se comparten entre el mapa principal y la vista previa
+  // del Home, así el preview muestra la misma actividad en vivo.
+  const demandCloudMarkers = useMemo<MapboxMapMarker[]>(() => {
+    const clouds: {
+      id: string;
+      lat: number;
+      lng: number;
+      waitingMinutes: number;
+    }[] = [];
+    if (incomingOffer) {
+      // Oferta en curso: la antigüedad se mide desde que se envió.
+      const sentAt = incomingOffer.offerCreatedAt ?? incomingOffer.offerShownAt;
+      const sentMs = sentAt ? new Date(sentAt).getTime() : NaN;
+      clouds.push({
+        id: DEMAND_SPOT_ID,
+        lat: incomingOffer.storeLat,
+        lng: incomingOffer.storeLng,
+        waitingMinutes: Number.isFinite(sentMs)
+          ? Math.max(0, Math.round((Date.now() - sentMs) / 60_000))
+          : 0,
+      });
+    }
+    for (const spot of state?.demandSpots ?? []) {
+      clouds.push({
+        id: `${DEMAND_SPOT_ID}-${spot.id}`,
+        lat: spot.lat,
+        lng: spot.lng,
+        waitingMinutes: spot.waitingMinutes ?? 0,
+      });
+    }
+    return clouds.map((cloud) => {
+      const band = demandWaitBand(cloud.waitingMinutes);
+      return {
+        id: cloud.id,
+        lat: cloud.lat,
+        lng: cloud.lng,
+        html: demandCloudHtml(band.color),
+        anchor: "center" as const,
+        zIndex: 10,
+        zoomMeters: band.sizeMeters,
+        baseSizePx: DEMAND_CLOUD_BASE_PX,
+      };
+    });
+  }, [incomingOffer, state?.demandSpots]);
+
   const mapMarkers = useMemo<MapboxMapMarker[]>(() => {
     const markers: MapboxMapMarker[] = [
       {
@@ -3478,15 +4019,18 @@ export default function DrivePage() {
 
     if (activeOrder) {
       const storeArriving = navPhase === "to_pickup" && arrivingActive;
+      const start = startPinFor(activeOrder);
       markers.push({
         id: "drive-store-pin",
         lat: activeOrder.storeLat,
         lng: activeOrder.storeLng,
-        html: destinationPinHtml(
-          storeArriving ? pinVariants.store.arriving : pinVariants.store.standard,
-          activeOrder.storeName
-        ),
-        anchor: "bottom",
+        // Badge circular con el logo: el origen no se confunde con el pin rojo
+        // del destino.
+        html: storeStartPinHtml(start.logo, {
+          contain: start.contain,
+          emphasize: storeArriving,
+        }),
+        anchor: "center",
         zIndex: 20,
       });
 
@@ -3497,21 +4041,24 @@ export default function DrivePage() {
         lat: activeOrder.destLat,
         lng: activeOrder.destLng,
         html: destinationPinHtml(
-          destArriving ? pinVariants.dest.arriving : pinVariants.dest.standard,
-          "Entrega"
+          destArriving ? pinVariants.dest.arriving : pinVariants.dest.standard
         ),
         anchor: "bottom",
         zIndex: 20,
       });
     }
 
+    // Manchas de demanda (nubes), debajo de los pines.
+    markers.push(...demandCloudMarkers);
+
     if (offerPreview?.pickup) {
+      const start = incomingOffer ? startPinFor(incomingOffer) : null;
       markers.push({
         id: "offer-pickup-pin",
         lat: offerPreview.pickup.lat,
         lng: offerPreview.pickup.lng,
-        html: destinationPinHtml(pinVariants.store.standard, offerPreview.pickupLabel),
-        anchor: "bottom",
+        html: storeStartPinHtml(start?.logo ?? null, { contain: start?.contain }),
+        anchor: "center",
         zIndex: 20,
       });
     }
@@ -3520,13 +4067,22 @@ export default function DrivePage() {
         id: "offer-destination-pin",
         lat: offerPreview.destination.lat,
         lng: offerPreview.destination.lng,
-        html: destinationPinHtml(pinVariants.dest.standard, offerPreview.destinationLabel),
+        html: destinationPinHtml(pinVariants.dest.standard),
         anchor: "bottom",
         zIndex: 20,
       });
     }
     return markers;
-  }, [activeOrder, navPhase, arrivingActive, offerPreview, pinVariants]);
+  }, [
+    activeOrder,
+    navPhase,
+    arrivingActive,
+    offerPreview,
+    incomingOffer,
+    demandCloudMarkers,
+    pinVariants,
+    startPinFor,
+  ]);
 
   // Route line: SOLO la geometría vial real de Directions. Nunca se dibuja una
   // línea recta entre los dos puntos: si no hay ruta, no se dibuja nada.
@@ -3627,9 +4183,9 @@ export default function DrivePage() {
     );
   }
 
-  const connected = state?.connected ?? false;
+  const connected = (state?.connected ?? false) || demoOffer !== null;
   const orders = state?.orders ?? [];
-  const offer = state?.offer ?? null;
+  const offer = incomingOffer;
 
   // ── Gate fail-closed de la oferta (all-or-nothing) ────────────────
   // La tarjeta se muestra SOLO si el servidor confirmó la presentación
@@ -3645,6 +4201,9 @@ export default function DrivePage() {
     typeof offer.offerExpiresAt === "string" &&
     offer.offerExpiresAt.length > 0 &&
     Number.isFinite(new Date(offer.offerExpiresAt).getTime());
+
+  // Relevo ya hecho: la oferta pasa a la tarjeta (y al mapa) tras la espera.
+  const offerRevealed = offerRenderable && offerRevealActive;
 
   // ── TU RUTA: datos derivados (sin hooks) ──────────────────────────
   // Paradas de "Tu ruta": máx. 2. La actual (Recoger/Entregar, "Ahora") y,
@@ -3699,6 +4258,21 @@ export default function DrivePage() {
   // muestra, aunque la sesión de disponibilidad haya expirado. La UI nunca
   // asume "sin sesión → desconectado" si existe una orden activa.
   const showingTripSheet = !donePanelVisible && orders.length > 0;
+  // Sin viaje activo: espera o fuera de servicio. Ambos usan el MISMO shell
+  // que la tarjeta de pedido (DriveWaitingSheet), para que detener pedidos no
+  // devuelva al conductor a un panel con otra UX/UI.
+  const showingStatusSheet =
+    !donePanelVisible && orders.length === 0 && !offerRevealed;
+  // Altura del chrome inferior visible: el control de cámara flota por encima
+  // de la tarjeta de pedido (expandida o no), del panel de espera y de la Hoja
+  // de ruta, así nunca queda cubierto ni inaccesible.
+  const recenterBottom = Math.max(
+    routeSheetOpen ? routeSheetVisibleHeight : 0,
+    showingTripSheet ? tripSheetVisibleHeight ?? 0 : 0,
+    showingTripSheet ? tripSheetCollapsedHeight ?? 0 : 0,
+    showingStatusSheet ? waitingSheetVisibleHeight : 0,
+    showingStatusSheet ? waitingSheetCollapsedHeight ?? 0 : 0
+  );
 
   // ── Main UI ──────────────────────────────────────────────────────
 
@@ -3891,9 +4465,9 @@ export default function DrivePage() {
           </div>
         )}
 
-        {/* El simulador de navegación NO se expone en la interfaz del
-            repartidor (ni en staging): el GPS siempre es real. El hook y el
-            panel quedan solo como fixtures de pruebas automatizadas. */}
+        {/* El simulador de navegación no se expone en la interfaz del
+            repartidor (ni en staging): el GPS siempre es real. Su panel vive
+            en el overlay inferior y solo aparece en desarrollo local. */}
       </div>        {/* Barra compacta + tarjeta de maniobra (turn-by-turn) — flotan sobre
           el mapa en la parte superior. La posición respeta el notch/isla
           dinámica con env(safe-area-inset-top). */}
@@ -3931,31 +4505,57 @@ export default function DrivePage() {
             : undefined
         }
       >
+        {/* SIMULADOR DE VIAJE (solo desarrollo local). Conduce el vehículo por
+            la geometría real de la ruta hasta el punto del pedido usando el
+            mismo pipeline que un GPS real: la cámara entra en modo
+            navegación y la posición, el rumbo y las indicaciones avanzan solos. */}
+        {DRIVE_SIM_UI_ENABLED && mapsLoaded && !offerRevealed && (
+          <div className="absolute left-3 z-30" style={{ bottom: recenterBottom + 12 }}>
+            <DriveSimPanel
+              visible
+              canStart={sim.canStart}
+              active={sim.active}
+              running={sim.running}
+              finished={sim.finished}
+              stageLabel={sim.stageLabel}
+              speed={sim.speed}
+              speedKmh={Math.round((sim.speedMps ?? 0) * 3.6)}
+              waitingForRoute={sim.waitingForRoute}
+              onStart={sim.start}
+              onPause={sim.pause}
+              onResume={sim.resume}
+              onRestart={sim.restart}
+              onStop={sim.stop}
+              onSpeed={sim.setSpeed}
+              onSkipPickup={sim.skipToPickup}
+              onSkipDelivery={sim.skipToDelivery}
+              onJumpNear={() => sim.jumpNearDestination()}
+              commitOrders={simCommitOrders}
+              onToggleCommit={() => setSimCommitOrders((value) => !value)}
+            />
+          </div>
+        )}
+
         {/* RECENTR — único control de cámara, flotando SOBRE la tarjeta (en el
-            mapa, no dentro de la hoja): justo encima del contenedor inferior,
-            alineado a la derecha, fuera de la ruta y de las instrucciones.
-            Aparece solo cuando el repartidor exploró el mapa (seguimiento
-            inactivo); el seguimiento también se recupera solo al volver a
-            conducir. */}
-        {mapsLoaded && (
-          <div className="absolute right-3 bottom-full z-10 mb-3">
-            <AnimatePresence>
-              {!followDriver && (
-                <motion.button
-                  key="recenter-btn"
-                  initial={{ opacity: 0, scale: 0.9, y: 8 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.9, y: 8 }}
-                  transition={{ duration: DRIVE_MOTION_DURATION.fast, ease: DRIVE_MOTION_EASE.enter }}
-                  onClick={handleCenterGps}
-                  aria-label="Centrar navegación"
-                  title="Centrar navegación"
-                  className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-[#09193B] shadow-lg ring-1 ring-black/10 transition hover:bg-gray-50 active:scale-95"
-                >
-                  <LocateFixed className="h-5 w-5" />
-                </motion.button>
-              )}
-            </AnimatePresence>
+            mapa, no dentro de la hoja): alineado a la derecha y SIEMPRE por
+            encima de lo que esté abierto abajo (tarjeta colapsada/expandida u
+            Hoja de ruta), así nunca queda tapado ni desaparece al pulsarlo. */}
+        {/* Con oferta en pantalla el control de cámara NO se muestra: la
+            decisión es aceptar/rechazar, no recentrar el mapa. */}
+        {mapsLoaded && !offerRevealed && (
+          <div
+            className="absolute right-3 z-30"
+            style={{ bottom: recenterBottom + 12 }}
+          >
+            <button
+              type="button"
+              onClick={handleCenterGps}
+              aria-label="Centrar navegación"
+              title="Centrar navegación"
+              className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-[#09193B] shadow-lg ring-1 ring-black/10 transition hover:bg-gray-50 active:scale-95"
+            >
+              <LocateFixed className="h-5 w-5" />
+            </button>
           </div>
         )}
 
@@ -4013,6 +4613,7 @@ export default function DrivePage() {
                 collapseToken={tripSheetCollapseToken}
                 arriving={arrivingActive}
                 onCollapsedHeightChange={setTripSheetCollapsedHeight}
+                onVisibleHeightChange={setTripSheetVisibleHeight}
                 onExpandedChange={setTripSheetExpanded}
                 entityLabel={
                   navPhase === "to_pickup" || navPhase === "at_pickup"
@@ -4039,106 +4640,45 @@ export default function DrivePage() {
               </DriveTripSheet>
             );
           })()
+        ) : !offerRevealed ? (
+          /* Espera / fuera de servicio: MISMO sheet que la tarjeta de pedido
+             (misma cabecera, mismo gesto, mismos límites). Cambia el contenido,
+             no la superficie. */
+          <DriveWaitingSheet
+            connected={connected}
+            onStopOffers={() => handleSession("stop_offers")}
+            onConnect={() => handleSession("connect")}
+            stopping={actionLoading === "session"}
+            onCollapsedHeightChange={setWaitingSheetCollapsedHeight}
+            onVisibleHeightChange={setWaitingSheetVisibleHeight}
+          >
+            <SearchingStatusMessage />
+          </DriveWaitingSheet>
         ) : (
-          <div className="relative border-t border-black/[0.06] bg-white shadow-2xl safe-area-bottom">
-            <div className="mx-auto mt-3 h-1 w-10 bg-gray-300" />
-
-            <div className="max-h-[50vh] overflow-y-auto px-4 pb-6 pt-2">
-              {/* Not connected → Fuera de servicio (sesión abierta al iniciar) */}
-              {!connected && (
-                <div className="py-4 text-center">
-                  {/* Solo UI/UX: acceso al Home del repartidor. */}
-                  <button
-                    onClick={() => setHomeOpen(true)}
-                    className="mx-auto mb-3 flex h-10 items-center gap-2 border border-gray-200 px-4 text-sm font-bold text-[#09193B] transition active:bg-gray-50"
-                  >
-                    <HomeIcon className="h-4 w-4" />
-                    Inicio
-                  </button>
-                  <h2 className="text-lg font-bold text-[#09193B]">
-                    Fuera de servicio
-                  </h2>
-                  <p className="mt-1 text-sm text-gray-500">
-                    No recibirás nuevos pedidos
-                  </p>
-
-                  <button
-                    onClick={() => handleSession("connect")}
-                    disabled={actionLoading === "session"}
-                    className="mt-4 w-full bg-[#EB1902] py-4 text-lg font-black uppercase tracking-wide text-white transition hover:bg-[#850C22] active:scale-[0.99]"
-                  >
-                    {actionLoading === "session" ? (
-                      <Loader2 className="mx-auto h-5 w-5 animate-spin" />
-                    ) : (
-                      "COMENZAR A RECIBIR"
-                    )}
-                  </button>
-                </div>
-              )}
-
+          /* La oferta flota sobre el mapa: bloque blanco con márgenes
+             laterales (no ocupa todo el ancho), sombra y sin handle. */
+          /* Suspendida: se ancla a una altura relativa del viewport (24dvh),
+             no al borde inferior, así no queda pegada abajo en ninguna
+             pantalla. */
+          <div id={OFFER_CARD_ELEMENT_ID} className="absolute inset-x-0 bottom-[7dvh] px-4">
+            <div className="mx-auto max-h-[50vh] overflow-y-auto bg-white px-4 pb-4 pt-3 shadow-xl">
               {/* Connected → Offer. Gate fail-closed: solo se pinta con el
                   temporizador oficial (active + deadline válido); mientras la
                   oferta está en pending_delivery NO se muestra nada. */}
-              {connected && offerRenderable && offer && (
+              {/* Sin gate de `connected`: la oferta vigente la emite el servidor
+                  y su deadline es la única autoridad. Si la sesión de
+                  disponibilidad expiró mientras la oferta estaba viva, la
+                  tarjeta debe verse igual (antes quedaba un recuadro vacío). */}
+              {offerRevealed && offer && (
                 <OfferCard
                   offer={offer}
                   loading={!!actionLoading?.startsWith("offer-")}
                   onAccept={() => handleOffer("accept", offer.orderNumber)}
                   onReject={() => handleOffer("reject", offer.orderNumber)}
+                  driverLocation={currentLocation}
                 />
               )}
 
-              {/* Connected → No orders, no offer: estado claro arriba
-                  (Disponible / Recibiendo pedidos) y UNA acción: dejar de
-                  recibir pedidos (= terminar la sesión, sin orden activa). */}
-              {connected && orders.length === 0 && !offerRenderable && (
-                <div className="py-6 text-center">
-                  {/* Solo UI/UX: acceso al Home del repartidor. */}
-                  <button
-                    onClick={() => setHomeOpen(true)}
-                    className="mx-auto mb-3 flex h-10 items-center gap-2 border border-gray-200 px-4 text-sm font-bold text-[#09193B] transition active:bg-gray-50"
-                  >
-                    <HomeIcon className="h-4 w-4" />
-                    Inicio
-                  </button>
-                  <div className="flex flex-col items-center gap-1">
-                    <span className="flex items-center gap-2 text-base font-bold text-[#09193B]">
-                      <span className="h-2 w-2 rounded-full bg-green-500" />
-                      Disponible
-                    </span>
-                    <span className="text-sm text-gray-500">
-                      Recibiendo pedidos
-                    </span>
-                  </div>
-                  <div className="mt-3">
-                    <SearchingStatusMessage />
-                  </div>
-                  <button
-                    onClick={() => handleSession("stop_offers")}
-                    disabled={actionLoading === "session"}
-                    className="mt-5 rounded-xl border border-gray-200 px-6 py-2 text-sm font-medium text-gray-500 transition hover:bg-gray-50"
-                  >
-                    {actionLoading === "session" ? (
-                      <Loader2 className="mx-auto h-5 w-5 animate-spin" />
-                    ) : (
-                      "Dejar de recibir pedidos"
-                    )}
-                  </button>
-                </div>
-              )}
-
-              {/* Connected → Dejar de recibir pedidos (cuando hay oferta).
-                  Sin orden activa, la intención equivale a terminar la sesión:
-                  el backend libera las ofertas vigentes y queda offline. */}
-              {connected && offer && (
-                <button
-                  onClick={() => handleSession("stop_offers")}
-                  disabled={actionLoading === "session"}
-                  className="mt-3 w-full rounded-xl border border-gray-200 py-2 text-xs font-medium text-gray-400 transition hover:bg-gray-50"
-                >
-                  Dejar de recibir pedidos
-                </button>
-              )}
             </div>
           </div>
         )}
@@ -4148,6 +4688,24 @@ export default function DrivePage() {
           Se abre solo con "Ver ruta", cubre por completo el panel (nunca
           comparte superficie con "Recoge tu pedido") y termina tras su
           propio contenido. Cierra con "×", swipe down o toque en el mapa. */}
+      {/* Acceso al Home del repartidor: flota sobre el mapa en la esquina
+          superior derecha mientras está en espera de pedidos (antes vivía en
+          la tarjeta inferior). Oculto con viaje activo: con servicio en curso
+          el conductor no debe salir del mapa. */}
+      {showingStatusSheet && (
+        <div className="absolute left-3 top-[calc(env(safe-area-inset-top)+0.75rem)] z-30">
+          <button
+            type="button"
+            onClick={() => setHomeOpen(true)}
+            aria-label="Ir al inicio"
+            title="Ir al inicio"
+            className="flex h-14 w-14 items-center justify-center rounded-full bg-white text-[#09193B] shadow-lg ring-1 ring-black/10 transition hover:bg-gray-50 active:scale-95"
+          >
+            <HomeIcon className="h-7 w-7" />
+          </button>
+        </div>
+      )}
+
       <DriveRouteSheet
         open={routeSheetOpen}
         onClose={() => setRouteSheetOpen(false)}
@@ -4167,13 +4725,10 @@ export default function DrivePage() {
         }}
         moving={vehicleMoving}
         coverHeight={tripSheetCollapsedHeight}
+        onVisibleHeightChange={setRouteSheetVisibleHeight}
         onRequestCancel={() => setCancelSheetOpen(true)}
       />
 
-      {/* ── HOJA DE CANCELACIÓN (segundo nivel del menú ⋮ de "Tu ruta") ──
-          Capa independiente por encima de la Hoja de ruta: registra el motivo
-          elegido en la orden (order.cancellation) y refresca el estado al
-          confirmar. */}
       {/* ── HOME DEL REPARTIDOR (solo UI/UX) ─────────────────────────
           Capa a pantalla completa con acceso de regreso al mapa/conexión y
           las secciones Notificaciones y Wallet (placeholders, sin función).
@@ -4184,14 +4739,28 @@ export default function DrivePage() {
         connected={connected}
         onConnect={() => handleSession("connect")}
         connecting={actionLoading === "session"}
-      />
-
-      <DriveCancelOrderSheet
-        open={cancelSheetOpen}
-        onClose={() => setCancelSheetOpen(false)}
-        orderNumber={orders[0]?.orderNumber ?? null}
-        onConfirm={handleCancelOrder}
-        coverHeight={tripSheetCollapsedHeight}
+        demandLabel={nearbyDemandLabel}
+        mapPreview={
+          /* `relative isolate` confina el apilado del mapa: sin esto los
+             marcadores (z-index propio) se dibujan por encima de las
+             subpantallas del Home (Wallet, perfil, notificaciones). */
+          <div className="pointer-events-none relative isolate h-full w-full overflow-hidden bg-[#0d1526]">
+            {driveStyleReady ? (
+              <MapboxMap
+                className="h-full w-full"
+                center={currentLocation}
+                zoom={HOME_PREVIEW_ZOOM}
+                styleUrl={DRIVE_MAP_STYLE_URL}
+                styleSpec={driveStyle}
+                markers={[...demandCloudMarkers, ...homePreviewMarkers]}
+              />
+            ) : (
+              <div className="flex h-full items-center justify-center">
+                <Loader2 className="h-5 w-5 animate-spin text-white/40" />
+              </div>
+            )}
+          </div>
+        }
       />
 
       {/* ── HOJA DE CANCELACIÓN (segundo nivel del menú ⋮) ───────────────
@@ -4239,64 +4808,145 @@ export default function DrivePage() {
 
 // ── Searching status message ───────────────────────────────────────
 
-// Frase de estado única del panel inferior. Rota cada pocos segundos con
-// fade-out + fade-in (crossfade percibido) sin mover el layout, y respeta
-// `prefers-reduced-motion` cambiando el texto sin animación.
+// Frase de estado única del panel inferior. Cambia EN SU LUGAR cada pocos
+// segundos: el único movimiento es la aurora que recorre las letras, nunca un
+// texto que desaparece (antes había un crossfade que vaciaba la línea).
 const SEARCHING_MESSAGES = [
   "Estamos buscando pedidos cerca de ti",
   "Te avisaremos cuando haya un pedido disponible",
   "Mantente atento a nuevas solicitudes",
-  "Buscando oportunidades en tu zona",
+  "Buscando solicitudes por tu zona",
 ] as const;
 
-const SEARCHING_MESSAGE_INTERVAL_MS = 4000;
-const SEARCHING_MESSAGE_FADE_MS = 220;
+// Cadencia deliberadamente lenta: el conductor está esperando, no debe sentir
+// que las frases se apresuran ni que la siguiente aparece de golpe.
+const SEARCHING_MESSAGE_INTERVAL_MS = 7000;
+
+// Rodillo por LETRA (no por línea): cada carácter recorre la banda con su
+// propio retraso y su propia fase de aurora, así el movimiento no se ve como un
+// bloque rígido subiendo. La distancia es en px porque las letras son
+// inline-block: un porcentaje se mediría sobre la letra (≈20 px) y no saldría
+// nunca de la banda de 48 px.
+const SLOT_ROLL_DISTANCE_PX = 56;
+const SLOT_LETTER_STAGGER_S = 0.02;
+const SLOT_MAX_STAGGER_LETTERS = 16;
+const SLOT_LETTER_DURATION_S = 0.42;
+// Lo que tarda la frase completa en salir (letra más lenta + margen).
+const SLOT_OUT_TOTAL_MS =
+  Math.round((SLOT_LETTER_DURATION_S + SLOT_LETTER_STAGGER_S * SLOT_MAX_STAGGER_LETTERS) * 1000) + 60;
+// Silencio entre que la frase termina de salir y la siguiente empieza a
+// entrar: la banda queda vacía un instante, sin que el cambio se sienta
+// inmediato ni atropellado.
+const SLOT_HOLD_MS = 380;
 
 function SearchingStatusMessage() {
   const [index, setIndex] = useState(0);
-  const [visible, setVisible] = useState(true);
-  const reducedMotionRef = useRef(false);
+  // false = frase quieta en la banda; true = rodando hacia arriba.
+  const [rollingOut, setRollingOut] = useState(false);
+  const reduceMotion = useReducedMotion();
+  const message = SEARCHING_MESSAGES[index];
 
   useEffect(() => {
-    reducedMotionRef.current =
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
+    if (reduceMotion) return;
     const interval = window.setInterval(() => {
-      if (reducedMotionRef.current) {
-        setIndex((i) => (i + 1) % SEARCHING_MESSAGES.length);
-        return;
-      }
-      setVisible(false);
+      setRollingOut(true);
     }, SEARCHING_MESSAGE_INTERVAL_MS);
-
     return () => window.clearInterval(interval);
-  }, []);
+  }, [reduceMotion]);
 
+  // Cuando la frase terminó de salir, se cambia el mensaje y la nueva frase
+  // monta desde abajo (inicial y = +56 px). Nunca hay dos frases visibles.
   useEffect(() => {
-    if (visible) return;
+    if (!rollingOut) return;
     const timer = window.setTimeout(() => {
       setIndex((i) => (i + 1) % SEARCHING_MESSAGES.length);
-      setVisible(true);
-    }, SEARCHING_MESSAGE_FADE_MS);
+      setRollingOut(false);
+    }, SLOT_OUT_TOTAL_MS + SLOT_HOLD_MS);
     return () => window.clearTimeout(timer);
-  }, [visible]);
+  }, [rollingOut]);
 
-  return (
-    <div className="flex min-h-14 items-center justify-center px-2">
-      <p
+  // Sin animación: el texto cambia en seco, sin rodillo ni aurora en movimiento.
+  if (reduceMotion) {
+    return (
+      <span
         role="status"
         aria-live="polite"
         aria-atomic="true"
-        className={`text-base font-semibold leading-snug text-[#09193B] transition-opacity motion-reduce:transition-none ${
-          visible ? "opacity-100" : "opacity-0"
-        }`}
-        style={{ transitionDuration: `${SEARCHING_MESSAGE_FADE_MS}ms` }}
+        className="flex h-12 w-full items-center justify-center overflow-hidden"
       >
-        {SEARCHING_MESSAGES[index]}
-      </p>
-    </div>
+        <span
+          className="text-center text-[17px] font-bold leading-tight text-[#09193B]"
+          style={{ fontFamily: "var(--font-display, inherit)" }}
+        >
+          {message}
+        </span>
+      </span>
+    );
+  }
+
+  // Vive en la línea de estado del panel de espera. El cambio es un rodillo de
+  // máquina tragamonedas: primero sale la frase actual (letra por letra, hacia
+  // arriba) y SOLO DESPUÉS entra la siguiente desde abajo. El control es un
+  // temporizador explícito, sin AnimatePresence: el estado visible y las
+  // animaciones no pueden desincronizarse ni dejar la línea fuera de banda.
+  const words = message.split(" ");
+  const totalLetters = words.reduce((count, word) => count + word.length, 0);
+
+  return (
+    <span
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+      className="relative flex h-12 w-full items-center justify-center overflow-hidden"
+    >
+      {/* Lectura para el lector de pantalla: la frase completa, no las letras. */}
+      <span className="sr-only">{message}</span>
+
+      <span
+        key={index}
+        aria-hidden="true"
+        className="absolute inset-0 flex flex-wrap content-center items-center justify-center gap-x-[0.26em] text-center text-[17px] font-bold leading-tight"
+        style={{ fontFamily: "var(--font-display, inherit)" }}
+      >
+        {words.map((word, wordIndex) => (
+          <span key={`${word}-${wordIndex}`} className="inline-flex">
+            {Array.from(word).map((letter, letterIndex) => {
+              const sequence = wordIndex * 6 + letterIndex;
+              // Corriente: mismo período para todas las letras (5.4 s, en CSS) y
+              // un desfase que crece con la posición, así cada letra va un poco
+              // detrás de la anterior y el vaivén viaja por la frase. El desfase
+              // es negativo y relativo al final de la línea para que la onda ya
+              // esté formada desde el primer segundo (sin esperas iniciales).
+              return (
+                <motion.span
+                  key={`${letter}-${letterIndex}`}
+                  className="drive-status-aurora inline-block"
+                  initial={{ y: SLOT_ROLL_DISTANCE_PX }}
+                  animate={{ y: rollingOut ? -SLOT_ROLL_DISTANCE_PX : 0 }}
+                  transition={{
+                    duration: SLOT_LETTER_DURATION_S,
+                    delay:
+                      Math.min(sequence, SLOT_MAX_STAGGER_LETTERS) * SLOT_LETTER_STAGGER_S,
+                    ease: [0.22, 1, 0.36, 1] as [number, number, number, number],
+                  }}
+                  // Fase distinta por letra: la aurora no avanza al unísono.
+                  style={{ animationDelay: `-${sequence * 0.07}s` }}
+                >
+                  <span
+                    className="drive-letter-float"
+                    style={{
+                      animationDelay: `${(-((totalLetters - 1 - sequence) * 0.055)).toFixed(3)}s`,
+                    }}
+                  >
+                    {letter}
+                  </span>
+                </motion.span>
+              );
+            })}
+          </span>
+        ))}
+      </span>
+    </span>
   );
 }
 
@@ -4307,12 +4957,37 @@ function OfferCard({
   loading,
   onAccept,
   onReject,
+  driverLocation,
 }: {
   offer: DriverOffer;
   loading: boolean;
   onAccept: () => void;
   onReject: () => void;
+  /** Posición actual del repartidor: calcula su distancia al punto de recogida. */
+  driverLocation: { lat: number; lng: number } | null;
 }) {
+  // Distancia en línea recta repartidor → pedido. Es contexto para decidir, no
+  // la ruta real (esa la pinta el mapa).
+  const pickupDistanceKm =
+    driverLocation && hasValidCoords(offer.storeLat, offer.storeLng)
+      ? distanceKm(driverLocation, { lat: offer.storeLat, lng: offer.storeLng })
+      : null;
+  // Tramo del servicio: restaurante → cliente. Es el km que ve el conductor en
+  // el destino (no el radial desde donde está parado).
+  const serviceDistanceKm = offer.routeKm;
+  // Punto de recogida en UNA línea: el texto del encabezado nunca se repite
+  // abajo. En mandados el encabezado es la zona (igual que en el destino) y la
+  // dirección baja al detalle; en restaurantes el encabezado es la tienda.
+  const originHeading =
+    offer.serviceKind === "mandado"
+      ? offer.storeZone ?? offer.mandadoOriginLabel ?? offer.storeName
+      : offer.storeName;
+  const originLine = [
+    offer.storeZone && offer.storeZone !== originHeading ? offer.storeZone : null,
+    offer.storeAddress && offer.storeAddress !== originHeading ? offer.storeAddress : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   // El contador se ancla a un deadline ABSOLUTO derivado del servidor
   // (`offerExpiresAt`) y se convierte al reloj del teléfono UNA sola vez por
   // oferta (offerId + expiresAt). Mientras el polling reciba la MISMA oferta,
@@ -4366,13 +5041,32 @@ function OfferCard({
       initial={{ opacity: 0, y: 16 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.18, ease: [0.2, 0, 0, 1] }}
-      className="border border-[#09193B]/15 bg-white"
+      className="bg-transparent"
     >
-      {/* CABECERA: título + cuenta regresiva secundaria + X (rechazar) */}
-      <div className="flex items-center justify-between border-b border-gray-100 bg-amber-50 px-4 py-2.5">
-        <span className="text-xs font-black uppercase tracking-widest text-amber-600">
-          Nueva oferta
-        </span>
+      {/* CABECERA: etiqueta de servicio (izquierda) + cuenta regresiva y X. */}
+      <div className="flex items-center justify-between gap-2 px-1 py-2">
+        <div
+          className={`flex items-center gap-1.5 px-2 py-1 text-white ${
+            // Mandado en el azul de marca; entrega, en el rojo.
+            offer.serviceKind === "mandado" ? "bg-[#09193B]" : "bg-[#EB1902]"
+          }`}
+        >
+          {offer.serviceKind === "mandado" ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src="/repartidor.png"
+              alt=""
+              aria-hidden
+              className="h-4 w-4 shrink-0 object-contain"
+            />
+          ) : (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src="/logomenu.svg" alt="" aria-hidden className="h-4 w-4 shrink-0" />
+          )}
+          <span className="text-[11px] font-black uppercase tracking-wider">
+            {offer.serviceKind === "mandado" ? "Mandado" : "Entrega"}
+          </span>
+        </div>
         <div className="flex items-center gap-2">
           <span
             className={`text-xs font-black tabular-nums ${
@@ -4394,53 +5088,144 @@ function OfferCard({
       </div>
 
       {/* CUERPO: folio → punto de inicio → métricas del viaje */}
-      <div className="px-4 pb-4 pt-3">
-        <p className="text-lg font-black text-[#09193B]">
-          #{shortOrderCode(offer.orderNumber)}
+      <div className="px-1 pb-1 pt-2">
+        {/* Lo primero que ve el conductor: lo que VA A GANAR con el servicio
+            (driverPayout), nunca el total que paga el cliente. */}
+        <p className="text-3xl font-black tabular-nums leading-none text-[#09193B]">
+          {offer.driverPayout != null ? `$${offer.driverPayout.toFixed(2)}` : "—"}
         </p>
 
-        <p className="mt-2 text-[11px] font-bold uppercase tracking-wide text-gray-400">
-          Punto de inicio
-        </p>
-        <p className="mt-0.5 flex items-start gap-1.5 text-sm font-semibold text-[#09193B]">
-          <Store className="mt-0.5 h-3.5 w-3.5 shrink-0 text-gray-400" />
-          <span className="leading-snug">
-            {offer.mandadoOriginLabel ?? offer.storeName}
-          </span>
-        </p>
-        {offer.destLabel && (
-          <p className="mt-0.5 text-xs text-gray-400">{offer.destLabel}</p>
-        )}
-
-        <div className="mt-3 flex items-center gap-4 border-y border-gray-100 py-2 text-sm">
-          {offer.routeKm != null && (
-            <span className="font-black tabular-nums text-[#09193B]">
-              {offer.routeKm} km
+        {/* Punto de inicio: logo del restaurante cuando existe; en mandados,
+            el logo de mandados. Sin etiqueta: el texto ya dice de dónde sale. */}
+        <p className="mt-3 flex items-center gap-2 text-sm font-semibold text-[#09193B]">
+          {offer.storeImageUrl ? (
+            <Image
+              src={offer.storeImageUrl}
+              alt={offer.storeName}
+              width={96}
+              height={96}
+              sizes="32px"
+              className="h-8 w-8 shrink-0 bg-gray-100 object-cover"
+            />
+          ) : offer.serviceKind === "mandado" ? (
+            // Archivo local servido tal cual (sin pasar por `next/image`).
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src="/repartidor.png"
+              alt="Mandado"
+              className="h-8 w-8 shrink-0 object-contain"
+            />
+          ) : (
+            // Mismo contenedor de 32 px que el logo: así el respaldo comparte
+            // eje con la columna de puntos (centro a 16 px).
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center">
+              <Store className="h-5 w-5 text-gray-400" />
             </span>
           )}
+          <span className="leading-snug">{originHeading}</span>
+        </p>
+
+        {/* Zona + dirección del punto, con la distancia del repartidor al final. */}
+        {(originLine || pickupDistanceKm != null) && (
+          <p className="mt-1 pl-10 text-xs leading-snug text-gray-500">
+            {originLine}
+            {pickupDistanceKm != null && (
+              <span className="font-bold text-[#09193B]">
+                {originLine ? " · " : ""}
+                {pickupDistanceKm.toFixed(1)} km
+              </span>
+            )}
+          </p>
+        )}
+
+        {/* Conector: puntitos que bajan del origen hacia el destino. */}
+        <div
+          /* 14px = centro del logo (32 px) menos la mitad del punto (2 px). */
+          className="ml-[14px] flex w-fit flex-col items-center gap-1.5 py-1.5"
+          aria-hidden="true"
+        >
+          <span className="h-1 w-1 rounded-full bg-gray-300" />
+          <span className="h-1 w-1 rounded-full bg-gray-300" />
+          <span className="h-1 w-1 rounded-full bg-gray-300" />
+        </div>
+
+        {/* Destino: la ZONA manda como título (p. ej. "General Escobedo") y la
+            calle baja al detalle, junto con la distancia del repartidor. */}
+        {(offer.destZone ?? offer.mandadoDestinationLabel ?? offer.destLabel) && (
+          <>
+            <p className="flex items-center gap-2 text-sm font-semibold text-[#09193B]">
+              {/* Mismo eje de 32 px que el logo y los puntos. */}
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center">
+                <MapPin className="h-4 w-4 text-[#EB1902]" />
+              </span>
+              <span className="leading-snug">
+                {offer.destZone ?? offer.mandadoDestinationLabel ?? offer.destLabel}
+              </span>
+            </p>
+            {(offer.destLabel || serviceDistanceKm != null) && (
+              <p className="mt-1 pl-10 text-xs leading-snug text-gray-500">
+                {offer.destLabel}
+                {serviceDistanceKm != null && (
+                  <span className="font-bold text-[#09193B]">
+                    {offer.destLabel ? " · " : ""}
+                    {serviceDistanceKm.toFixed(1)} km
+                  </span>
+                )}
+              </p>
+            )}
+          </>
+        )}
+
+        {/* Métricas del trayecto: naturaleza del servicio (envío/recibo) y
+            duración estimada, justo encima del botón de aceptar. */}
+        <div className="mt-3 flex items-center gap-3 py-2 text-sm">
           {offer.etaMinutes != null && (
             <span className="font-black tabular-nums text-[#09193B]">
               {offer.etaMinutes} min
             </span>
           )}
-          <span className="text-gray-500">{offer.paymentLabel}</span>
-          {offer.totalPrice > 0 && (
-            <span className="ml-auto font-black tabular-nums text-[#09193B]">
-              ${offer.totalPrice.toFixed(2)}
+          {offer.orderType && (
+            <span className="bg-gray-100 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-gray-500">
+              {offer.orderType === "pickup" ? "Recibo" : "Envío"}
             </span>
           )}
         </div>
 
-        {/* ÚNICA acción primaria: ACEPTAR (color principal de ElMenu) */}
+        {/* ÚNICA acción primaria: ACEPTAR (color principal de ElMenu). Lleva el
+            MISMO tratamiento que "Conectar" en la espera: anillo que nace en
+            el icono y rótulo con aurora + vaivén. */}
         <button
           onClick={onAccept}
           disabled={loading}
-          className="mt-3 flex w-full items-center justify-center bg-[#EB1902] py-3.5 text-sm font-black uppercase tracking-wide text-white transition hover:bg-[#850C22] active:scale-[0.99] disabled:opacity-50"
+          className="relative mt-3 flex w-full items-center justify-center gap-2.5 overflow-hidden bg-[#EB1902] py-3.5 text-sm font-black uppercase tracking-[0.12em] text-white transition hover:bg-[#850C22] active:scale-[0.99] disabled:opacity-50"
         >
           {loading ? (
             <Loader2 className="h-4 w-4 animate-spin" />
           ) : (
-            "Aceptar"
+            <>
+              <span className="relative flex h-4 w-4 shrink-0 items-center justify-center">
+                <span
+                  aria-hidden="true"
+                  className="drive-icon-ping pointer-events-none absolute inset-0 rounded-full border border-white/80"
+                />
+                <Check className="relative h-4 w-4" strokeWidth={3} />
+              </span>
+              <span className="drive-label-aurora" aria-label={ACCEPT_LABEL}>
+                {Array.from(ACCEPT_LABEL).map((letter, index) => (
+                  <span
+                    key={`${letter}-${index}`}
+                    aria-hidden="true"
+                    className="drive-letter-float"
+                    style={{
+                      animationDuration: `${ACCEPT_LABEL_PERIOD_S}s`,
+                      animationDelay: `${(-((ACCEPT_LABEL.length - 1 - index) * 0.12)).toFixed(3)}s`,
+                    }}
+                  >
+                    {letter}
+                  </span>
+                ))}
+              </span>
+            </>
           )}
         </button>
       </div>

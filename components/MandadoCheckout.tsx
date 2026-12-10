@@ -1,21 +1,150 @@
 "use client";
 
 import { useAuth, useUser, useClerk } from "@clerk/nextjs";
-import { ArrowLeft, Banknote, CheckCircle, CreditCard, Loader2, MapPin, PackageCheck } from "lucide-react";
-import type { LucideIcon } from "lucide-react";
-import { SegmentedTabs } from "./SegmentedTabs";
-import Image from "next/image";
+import { Banknote, CreditCard, Loader2, PackageCheck, Pencil } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useHydration } from "@/hooks/useHydration";
 import type { MandadoDraft } from "@/lib/mandado";
 import MandadoDriverAvailability from "./MandadoDriverAvailability";
 
-const PAYMENT_METHODS: Array<{ value: "card" | "cash"; label: string; icon: LucideIcon }> = [
-  { value: "card", label: "Tarjeta", icon: CreditCard },
-  { value: "cash", label: "Efectivo", icon: Banknote },
-];
+type PaymentMethod = "card" | "cash";
+type CheckoutStep = 1 | 2 | 3;
+
+const STEP_STORAGE_KEY = "mandadoCheckoutStep";
+const STRIPE_SESSION_KEY = "mandadoStripeSession";
+
+/** Campo de WhatsApp con prefijo +52 en bloque navy: mismo componente visual
+ *  que el checkout de restaurantes (/basket). */
+function MandadoPhoneField({
+  value,
+  placeholder,
+  onChange,
+  id,
+}: {
+  value: string;
+  placeholder: string;
+  onChange: (value: string) => void;
+  id?: string;
+}) {
+  return (
+    <div className="flex items-stretch border-2 border-gray-200 bg-white transition-colors focus-within:border-[#09193B]">
+      <span className="flex select-none items-center border-r-2 border-gray-200 bg-gray-50 px-3 text-sm font-black text-[#09193B]">
+        +52
+      </span>
+      <input
+        id={id}
+        type="tel"
+        inputMode="numeric"
+        autoComplete="tel-national"
+        maxLength={10}
+        placeholder={placeholder}
+        value={value}
+        onChange={(event) =>
+          onChange(event.target.value.replace(/\D/g, "").slice(0, 10))
+        }
+        className="min-w-0 flex-1 bg-transparent px-3 py-3 text-sm font-bold tracking-wide text-[#09193B] placeholder:font-medium placeholder:text-gray-400 focus:outline-none"
+      />
+    </div>
+  );
+}
+
+/** Alerta de error del checkout: mismo lenguaje que /basket. */
+function CheckoutError({ children }: { children: string }) {
+  return (
+    <div
+      role="alert"
+      className="flex items-start gap-2 border-2 border-[#EB1902] bg-red-50 px-3 py-2.5 text-sm font-semibold text-[#09193B]"
+    >
+      <span className="mt-0.5 text-[#EB1902]" aria-hidden>
+        ●
+      </span>
+      <span>{children}</span>
+    </div>
+  );
+}
+
+/** Etiqueta mínima en mayúsculas que ordena cada bloque sin sumar lectura. */
+function Label({ children }: { children: React.ReactNode }) {
+  return (
+    <p className="text-[11px] font-black uppercase tracking-wide text-gray-500">
+      {children}
+    </p>
+  );
+}
+
+/** Punto de la ruta: raíl vertical con nodo, etiqueta en mayúsculas y valor. */
+function RouteStop({
+  label,
+  value,
+  note,
+  last = false,
+}: {
+  label: string;
+  value: string;
+  note?: string;
+  last?: boolean;
+}) {
+  return (
+    <div className="flex gap-3">
+      <div className="flex flex-col items-center">
+        <span
+          className={`mt-[5px] h-2.5 w-2.5 shrink-0 ${last ? "bg-[#09193B]" : "bg-[#EB1902]"}`}
+          aria-hidden
+        />
+        {!last && <span className="mt-1 w-0.5 flex-1 bg-gray-200" aria-hidden />}
+      </div>
+      <div className="min-w-0 pb-3">
+        <p className="text-[11px] font-black uppercase tracking-wide text-gray-500">
+          {label}
+        </p>
+        <p className="mt-0.5 break-words text-sm font-bold text-[#09193B]">{value}</p>
+        {note && <p className="mt-0.5 break-words text-xs text-gray-600">{note}</p>}
+      </div>
+    </div>
+  );
+}
+
+/** Opción de canal del código de entrega: una línea, sin párrafos. */
+function NipOption({
+  title,
+  hint,
+  active,
+  disabled,
+  onClick,
+}: {
+  title: string;
+  hint: string;
+  active: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      aria-pressed={active}
+      className={`flex w-full items-center gap-3 border-2 px-3 py-2.5 text-left transition-colors disabled:opacity-45 ${
+        active ? "border-[#09193B] bg-[#09193B]/5" : "border-gray-200 bg-white"
+      }`}
+    >
+      <span
+        className={`flex h-4 w-4 shrink-0 items-center justify-center border-2 ${
+          active ? "border-[#EB1902]" : "border-gray-300"
+        }`}
+        aria-hidden
+      >
+        {active && <span className="h-2 w-2 bg-[#EB1902]" />}
+      </span>
+      <span className="min-w-0">
+        <span className="block text-sm font-bold text-[#09193B]">{title}</span>
+        <span className="block text-xs text-gray-500">{hint}</span>
+      </span>
+    </button>
+  );
+}
 
 export default function MandadoCheckout({ draft }: { draft: MandadoDraft | null }) {
   const router = useRouter();
@@ -25,64 +154,47 @@ export default function MandadoCheckout({ draft }: { draft: MandadoDraft | null 
   // El JS de Clerk carga asíncrono: se renderiza su UI solo tras el montaje
   // para evitar hydration mismatches intermitentes (SignInButton/UserButton).
   const isHydrated = useHydration();
-  const [method, setMethod] = useState<"card" | "cash" | null>(null);
+  // Solo se muestra un paso a la vez: el cliente lee el bloque que toca, no
+  // toda la pantalla de golpe.
+  const [step, setStep] = useState<CheckoutStep>(1);
   const [phone, setPhone] = useState("");
   const [recipientName, setRecipientName] = useState("");
   const [recipientPhone, setRecipientPhone] = useState("");
-  // PASO 3 + AJUSTE 1/2: declaración del usuario sobre el WhatsApp del destinatario
-  // (no verificada) y confirmación explícita del remitente como canal fallback.
-  const [recipientWhatsAppDeclared, setRecipientWhatsAppDeclared] = useState(true);
-  const [senderFallbackAccepted, setSenderFallbackAccepted] = useState(false);
-  const [nipToSender, setNipToSender] = useState(false);
+  const [nipTarget, setNipTarget] = useState<"recipient" | "sender">("recipient");
   const [loading, setLoading] = useState(false);
+  const [pendingMethod, setPendingMethod] = useState<PaymentMethod | null>(null);
   const [error, setError] = useState("");
-  const [clientSecret, setClientSecret] = useState<string | null>(null);
-  const stripeContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setPhone(String(user?.publicMetadata?.phone || localStorage.getItem("customerPhone") || ""));
   }, [user?.publicMetadata?.phone]);
 
+  // Si el cliente vuelve del pago con tarjeta, aterriza en el paso de pago.
+  useEffect(() => {
+    const saved = Number(sessionStorage.getItem(STEP_STORAGE_KEY));
+    if (saved === 2 || saved === 3) setStep(saved);
+  }, []);
+
   // Preferencias elegidas en el flujo de creación del mandado
   useEffect(() => {
     setRecipientName(String(draft?.recipientName || ""));
     setRecipientPhone(String(draft?.recipientPhone || "").replace(/\D/g, "").slice(0, 10));
-    setRecipientWhatsAppDeclared(draft?.recipientWhatsAppDeclared ?? true);
-    setSenderFallbackAccepted(draft?.senderNipFallbackAccepted ?? false);
-    setNipToSender(draft?.nipRecipient === "sender");
-  }, [draft?.recipientName, draft?.recipientPhone, draft?.recipientWhatsAppDeclared, draft?.senderNipFallbackAccepted, draft?.nipRecipient]);
+    setNipTarget(draft?.nipRecipient === "sender" ? "sender" : "recipient");
+  }, [draft?.recipientName, draft?.recipientPhone, draft?.nipRecipient]);
 
   useEffect(() => {
-    if (!clientSecret || !stripeContainerRef.current) return;
-    let checkout: any = null;
-    let active = true;
-    (async () => {
-      if (!(window as any).Stripe) {
-        await new Promise<void>((resolve, reject) => {
-          const script = document.createElement("script");
-          script.src = "https://js.stripe.com/v3/";
-          script.onload = () => resolve();
-          script.onerror = () => reject(new Error("No pudimos cargar el pago seguro."));
-          document.head.appendChild(script);
-        });
-      }
-      if (!active) return;
-      const stripe = (window as any).Stripe(process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY || "");
-      checkout = await stripe.initEmbeddedCheckout({ clientSecret });
-      if (active && stripeContainerRef.current) checkout.mount(stripeContainerRef.current);
-    })().catch((cause) => setError(cause instanceof Error ? cause.message : "No pudimos cargar el pago seguro."));
-    return () => { active = false; checkout?.destroy(); };
-  }, [clientSecret]);
+    sessionStorage.setItem(STEP_STORAGE_KEY, String(step));
+  }, [step]);
 
   if (!draft) {
     return (
-      <div className="min-h-screen bg-gray-50 pb-8">
-        <div className="container mx-auto px-4 max-w-7xl pt-6">
-          <div className="mx-auto max-w-lg border-2 border-gray-200 bg-white p-8 text-center">
+      <div className="min-h-screen bg-gray-50 px-4 pb-8 pt-4 sm:pt-6">
+        <div className="mx-auto flex min-h-[60vh] max-w-3xl items-center justify-center">
+          <div className="w-full max-w-lg border-2 border-gray-200 bg-white p-8 text-center">
             <PackageCheck className="mx-auto h-12 w-12 text-gray-300" />
-            <h1 className="mt-4 text-xl font-bold text-gray-900">No encontramos tu mandado</h1>
+            <h1 className="mt-4 text-xl font-black text-[#09193B]">No encontramos tu mandado</h1>
             <p className="mt-2 text-sm text-gray-500">Vuelve a elegir los puntos de inicio y entrega.</p>
-            <button onClick={() => router.push("/?service=mandado")} className="mt-6 bg-[#eb1902] px-5 py-3 font-black uppercase tracking-wide text-white hover:bg-[#c11300]">
+            <button onClick={() => router.push("/?service=mandado")} className="mt-6 bg-[#eb1902] px-5 py-3 font-black uppercase tracking-wide text-white transition-colors hover:bg-[#c11300]">
               Crear un mandado
             </button>
           </div>
@@ -92,35 +204,36 @@ export default function MandadoCheckout({ draft }: { draft: MandadoDraft | null 
   }
 
   const digits = phone.replace(/\D/g, "").slice(-10);
-  // PASO 3: el código de entrega va al canal configurado (destinatario o remitente).
   const recipientDigits = recipientPhone.replace(/\D/g, "").slice(0, 10);
-  const pinEnabled = Boolean(draft?.pinEnabled);
+  const pinEnabled = Boolean(draft.pinEnabled);
   const recipientIdentified = recipientName.trim().length > 0 && recipientDigits.length === 10;
-  // Canal del NIP calculado igual que el servidor (lib/mandado-nip-channel.ts).
-  const nipChannel =
-    !pinEnabled
-      ? null
-      : recipientIdentified && recipientWhatsAppDeclared
-        ? "recipient"
-        : nipToSender || (recipientIdentified && !recipientWhatsAppDeclared && senderFallbackAccepted)
-          ? "sender"
-          : null;
-  const ready = digits.length === 10 && method && (nipChannel !== null || !pinEnabled);
+  const nipChannel: "recipient" | "sender" | null = !pinEnabled
+    ? null
+    : nipTarget === "recipient" && recipientIdentified
+      ? "recipient"
+      : "sender";
+  const contactReady = digits.length === 10 && (nipChannel !== null || !pinEnabled);
+  const priceParts = draft.price.toFixed(2).split(".");
+
   const leaveCheckout = () => {
     sessionStorage.removeItem("mandadoCheckoutDraft");
+    sessionStorage.removeItem(STEP_STORAGE_KEY);
     router.push("/?service=mandado");
   };
+
   const savePhone = () => {
     localStorage.setItem("customerPhone", digits);
     return fetch("/api/user/save-phone", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone: digits, whatsappConsent: true }) }).catch(() => null);
   };
-  const submit = async () => {
-    if (!ready || !user) return;
+
+  const submit = async (paymentMethod: PaymentMethod) => {
+    if (!contactReady || !user || loading) return;
     setLoading(true);
+    setPendingMethod(paymentMethod);
     setError("");
     const orderNumber = crypto.randomUUID();
     try {
-      const response = await fetch(method === "card" ? "/api/mandado/checkout-session" : "/api/mandado/orders", {
+      const response = await fetch(paymentMethod === "card" ? "/api/mandado/checkout-session" : "/api/mandado/orders", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -131,9 +244,11 @@ export default function MandadoCheckout({ draft }: { draft: MandadoDraft | null 
           phone: `52${digits}`,
           recipientPhone: recipientDigits,
           recipientName: recipientName.trim(),
-          recipientWhatsAppDeclared,
-          senderNipFallbackAccepted: nipChannel === "sender" ? true : false,
-          nipRecipient: nipChannel === "sender" ? "sender" : "recipient",
+          // El cliente elige el canal del código; al destinatario se declara
+          // que usa WhatsApp (si no, la opción «A mí» es la disponible).
+          recipientWhatsAppDeclared: nipChannel === "recipient",
+          senderNipFallbackAccepted: nipChannel === "sender" && pinEnabled,
+          nipRecipient: nipChannel ?? "recipient",
           businessName: draft.businessName || "",
           originReference: draft.originReference || "",
           destinationReference: draft.destinationReference || "",
@@ -145,280 +260,300 @@ export default function MandadoCheckout({ draft }: { draft: MandadoDraft | null 
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "No pudimos procesar tu mandado.");
       await savePhone();
-      if (method === "card") setClientSecret(result.clientSecret);
-      else {
+      if (paymentMethod === "card") {
+        // El pago con tarjeta vive en su propia página (/mandado/pago).
+        sessionStorage.setItem(
+          STRIPE_SESSION_KEY,
+          JSON.stringify({ clientSecret: result.clientSecret, orderNumber: result.orderNumber, total: draft.price })
+        );
+        router.push("/mandado/pago");
+      } else {
         sessionStorage.removeItem("mandadoCheckoutDraft");
-        // UX estilo Uber: aterrizar en la pantalla de seguimiento del mandado.
-        window.location.href = `/pedido/${encodeURIComponent(result.orderNumber)}`;
+        sessionStorage.removeItem(STEP_STORAGE_KEY);
+        // UX estilo Uber: aterrizar en Mis Pedidos con el seguimiento del
+        // mandado (búsqueda de repartidor incluida).
+        window.location.href = `/orders?order=${encodeURIComponent(result.orderNumber)}`;
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "No pudimos procesar tu mandado.");
     } finally {
       setLoading(false);
+      setPendingMethod(null);
     }
   };
 
+  const stepBadgeClass = (value: CheckoutStep) =>
+    `flex h-10 w-10 items-center justify-center text-sm font-black transition-colors ${
+      step === value
+        ? "bg-[#EB1902] text-white"
+        : value < step
+          ? "bg-[#09193B] text-white"
+          : "border-2 border-gray-200 bg-white text-gray-400"
+    }`;
+
   return (
-    <div className="min-h-screen bg-gray-50 pb-8">
-      <div className="container mx-auto px-4 max-w-7xl pt-6">
-        <div className="mb-6">
-          <h1 className="text-2xl font-black text-[#09193B] md:text-3xl">Tu mandado</h1>
-          <p className="mt-1 text-gray-600">1 servicio de mandado</p>
-        </div>
-
-        {/* ── Sección full-width: Tu mandado está listo ── */}
-        <div className="mb-4 border-2 border-gray-200 bg-white p-5">
-          <div className="flex items-center justify-between">
-            <button type="button" onClick={leaveCheckout} className="flex items-center gap-2 text-sm font-semibold text-gray-600 transition-colors hover:text-[#eb1902]">
-              <ArrowLeft className="h-4 w-4" /> Editar mandado
-            </button>
-          </div>
-
-          <div className="mt-4 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-            {/* Recolección */}
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-gray-400">Recolección</p>
-              <p className="mt-1 text-sm font-medium text-gray-900">{draft.origin.label}</p>
-              {draft.originReference && (
-                <p className="mt-0.5 text-xs text-gray-500">{draft.originReference}</p>
-              )}
-            </div>
-            {/* Entrega */}
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-gray-400">Entrega</p>
-              <p className="mt-1 text-sm font-medium text-gray-900">{draft.destination.label}</p>
-              {draft.destinationReference && (
-                <p className="mt-0.5 text-xs text-gray-500">{draft.destinationReference}</p>
-              )}
-            </div>
-            {/* Enviarás */}
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-gray-400">Enviarás</p>
-              <p className="mt-1 line-clamp-2 text-sm font-medium text-gray-900">{draft.details}</p>
-            </div>
-          </div>
-
-          {draft.destinationPerson && (
-            <p className="mt-3 text-xs text-gray-500">Persona que recibe: <span className="font-medium text-gray-700">{draft.destinationPerson}</span></p>
-          )}
-
-          <div className="mt-4 flex items-center justify-between border-2 border-gray-200 bg-gray-50 px-4 py-3">
-            <div className="flex items-center gap-3">
-              <Image src="/repartidor.png" alt="Servicio de mandado" width={40} height={40} className="object-contain" />
-              <div>
-                <p className="text-sm font-semibold text-gray-900">{draft.mode === "purchase" ? "Comprar y entregar" : "Recoger y entregar"}</p>
-                <p className="text-xs text-gray-500">Servicio de mandado</p>
-              </div>
-            </div>
-            <p className="text-lg font-bold text-gray-900">${draft.price.toFixed(2)}</p>
-          </div>
-
-          {draft.mode === "purchase" && (
-            <p className="mt-3 text-xs text-amber-700">Los productos se pagan por separado; aquí solo cubres el servicio de envío.</p>
-          )}
-          {draft.pinEnabled && (
-            <p className="mt-3 flex items-start gap-2 border-2 border-[#09193B]/10 bg-[#09193B]/5 p-3 text-xs leading-5 text-gray-700">
-              <span className="mt-0.5 shrink-0">🔒</span>
-              <span>
-                <strong>Entrega segura:</strong>{" "}
-                {nipChannel === "sender"
-                  ? "el código de entrega se enviará a tu WhatsApp y tú deberás proporcionárselo al repartidor."
-                  : "el código de entrega se enviará al WhatsApp del destinatario; esa persona deberá mostrarlo al repartidor."}
-              </span>
+    <div className="min-h-screen bg-gray-50 pb-32 pt-4 sm:pt-6 lg:pb-8">
+      <div className="mx-auto w-full max-w-3xl px-4">
+        {/* Encabezado + pasos: mismo patrón que el checkout de restaurantes. */}
+        <div className="mb-5 flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-[11px] font-black uppercase tracking-[0.22em] text-[#EB1902]">
+              Checkout
             </p>
+            <h1 className="mt-1 text-2xl font-black text-[#09193B] md:text-3xl">Revisa y paga</h1>
+            <p className="mt-1 truncate text-sm text-gray-500">
+              1 servicio · ${draft.price.toFixed(2)}
+            </p>
+          </div>
+          <div className="mt-1 flex shrink-0 items-center gap-2">
+            {([1, 2, 3] as CheckoutStep[]).map((value) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => value < step && setStep(value)}
+                disabled={value >= step}
+                aria-current={step === value ? "step" : undefined}
+                aria-label={`Paso ${value}`}
+                className={stepBadgeClass(value)}
+              >
+                {value}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="space-y-3">
+          {/* ── Paso 1: mandado ────────────────────────────────────────── */}
+          {step === 1 ? (
+            <>
+              <div className="border-2 border-gray-200 bg-white p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <Label>Ruta</Label>
+                  <button
+                    type="button"
+                    onClick={leaveCheckout}
+                    className="flex shrink-0 items-center gap-1 text-xs font-black uppercase tracking-wide text-[#EB1902]"
+                  >
+                    <Pencil className="h-3.5 w-3.5" aria-hidden />
+                    Editar
+                  </button>
+                </div>
+                <div className="mt-3">
+                  <RouteStop label="Recolección" value={draft.origin.label} note={draft.originReference || undefined} />
+                  <RouteStop label="Entrega" value={draft.destination.label} note={draft.destinationReference || undefined} last />
+                </div>
+                <div className="border-t-2 border-gray-100 pt-3">
+                  <Label>Enviarás</Label>
+                  <p className="mt-0.5 line-clamp-2 break-words text-sm font-bold text-[#09193B]">
+                    {draft.details}
+                  </p>
+                </div>
+                <p className="mt-3 border-t-2 border-gray-100 pt-3 text-xs text-gray-500">
+                  {draft.mode === "purchase" ? "Comprar y entregar" : "Recoger y entregar"}
+                  {draft.mode === "purchase" && " · los productos se pagan aparte"}
+                </p>
+              </div>
+
+              <MandadoDriverAvailability />
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setStep(1)}
+              className="flex w-full items-center justify-between gap-3 border-2 border-gray-200 bg-white px-4 py-3 text-left transition-colors hover:border-gray-300"
+            >
+              <span className="min-w-0">
+                <Label>Mandado</Label>
+                <span className="mt-0.5 block truncate text-sm font-bold text-[#09193B]">
+                  {draft.origin.label} → {draft.destination.label}
+                </span>
+              </span>
+              <Pencil className="h-4 w-4 shrink-0 text-[#EB1902]" aria-hidden />
+            </button>
           )}
-        </div>
 
-        {/* ── Sección full-width: Disponibilidad de reparto ── */}
-        <div className="mb-6">
-          <MandadoDriverAvailability />
-        </div>
+          {/* ── Paso 2: contacto ───────────────────────────────────────── */}
+          {step === 2 ? (
+            <div className="border-2 border-gray-200 bg-white p-4">
+              <Label>Tu WhatsApp</Label>
+              <div className="mt-2">
+                <MandadoPhoneField
+                  id="mandado-sender-phone"
+                  value={phone}
+                  placeholder="4421234567"
+                  onChange={setPhone}
+                />
+              </div>
+              <p className="mt-1.5 text-[11px] text-gray-500">Aquí llegan las actualizaciones.</p>
 
-        {/* ── Resumen de compra ── */}
-        <div className="mx-auto w-full max-w-lg lg:sticky lg:top-24 h-fit">
-          <div className="bg-white border-2 border-gray-200 p-4 sm:p-5 md:p-6">
-              <h3 className="text-xl font-bold text-gray-900 mb-4">Resumen de Compra</h3>
+              <div className="mt-4 border-t-2 border-gray-100 pt-4">
+                <Label>Destinatario{pinEnabled ? "" : " (opcional)"}</Label>
+                <div className="mt-2 space-y-2">
+                  <input
+                    value={recipientName}
+                    onChange={(event) => setRecipientName(event.target.value.slice(0, 60))}
+                    placeholder="Nombre de quien recibe"
+                    className="w-full border-2 border-gray-200 px-3 py-3 text-sm font-bold text-[#09193B] outline-none placeholder:font-medium placeholder:text-gray-400 focus:border-[#09193B]"
+                  />
+                  <MandadoPhoneField
+                    value={recipientPhone}
+                    placeholder="4421234567"
+                    onChange={setRecipientPhone}
+                  />
+                </div>
+              </div>
 
-              {isSignedIn ? (
-                <div className="space-y-4 mt-6">
-                  {!clientSecret ? (
-                    <>
-                      <div>
-                        <h4 className="font-semibold text-gray-900 mb-3 flex items-center gap-2">
-                          <span className="flex h-6 w-6 items-center justify-center bg-[#eb1902] text-sm font-black text-white">1</span>
-                          Datos de contacto
-                        </h4>
-                        <label className="block border-2 border-gray-200 bg-white p-4">
-                          <span className="block text-sm font-semibold text-gray-900">Teléfono móvil</span>
-                          <span className="mt-1 block text-xs text-gray-500">Recibirás aquí las actualizaciones de tu pedido.</span>
-                          <div className="mt-3 flex items-center gap-2 border-2 border-gray-200 bg-gray-50 px-3 py-2.5 transition-all focus-within:border-[#09193B] focus-within:bg-white">
-                            <span className="text-sm font-semibold text-gray-600 whitespace-nowrap">+52</span>
-                            <div className="w-px h-4 bg-gray-300" />
-                            <input value={phone} onChange={(event) => setPhone(event.target.value.replace(/\D/g, "").slice(0, 10))} inputMode="numeric" autoComplete="tel-national" maxLength={10} placeholder="4421234567" className="min-w-0 flex-1 bg-transparent text-sm font-medium text-gray-900 placeholder:text-gray-400 focus:outline-none" />
-                          </div>
-                        </label>
-
-                        <div className="mt-3 border-2 border-gray-200 bg-white p-4">
-                          <span className="block text-sm font-semibold text-gray-900">
-                            {pinEnabled ? "¿Quién recibirá el envío?" : "Notificar al destinatario (opcional)"}
-                          </span>
-                          <span className="mt-1 block text-xs text-gray-500">
-                            {pinEnabled
-                              ? "Enviaremos el código de entrega a esta persona."
-                              : "Recibirá una notificación por WhatsApp cuando tu mandado vaya en camino."}
-                          </span>
-                          <input
-                            value={recipientName}
-                            onChange={(event) => setRecipientName(event.target.value.slice(0, 60))}
-                            placeholder="Nombre del destinatario"
-                            className="mt-3 w-full border-2 border-gray-200 px-3 py-2 text-sm font-medium text-gray-900 outline-none focus:border-[#09193B]"
-                          />
-                          <div className="mt-2 flex items-center gap-2 border-2 border-gray-200 bg-gray-50 px-3 py-2.5 transition-all focus-within:border-[#09193B] focus-within:bg-white">
-                            <span className="text-sm font-semibold text-gray-600 whitespace-nowrap">+52</span>
-                            <div className="w-px h-4 bg-gray-300" />
-                            <input value={recipientPhone} onChange={(event) => setRecipientPhone(event.target.value.replace(/\D/g, "").slice(0, 10))} inputMode="numeric" autoComplete="tel-national" maxLength={10} placeholder="4421234567" className="min-w-0 flex-1 bg-transparent text-sm font-medium text-gray-900 placeholder:text-gray-400 focus:outline-none" />
-                          </div>
-                          {recipientDigits.length > 0 && recipientDigits.length < 10 && (
-                            <p className="mt-1.5 text-xs font-medium text-[#eb1902]">Ingresa los 10 dígitos del teléfono.</p>
-                          )}
-                          {pinEnabled && (
-                            <div className="mt-3 space-y-2">
-                              {!nipToSender && (
-                                <label className="flex items-start gap-2 border-2 border-gray-200 bg-gray-50 p-3">
-                                  <input type="checkbox" checked={recipientWhatsAppDeclared} onChange={(event) => setRecipientWhatsAppDeclared(event.target.checked)} className="mt-0.5 h-4 w-4 accent-[#eb1902]" />
-                                  <span className="text-xs leading-5 text-gray-600">
-                                    <strong className="text-gray-900">¿El destinatario tiene WhatsApp?</strong>
-                                    <br />
-                                    {recipientWhatsAppDeclared
-                                      ? "Enviaremos el código de entrega a su WhatsApp."
-                                      : "El destinatario no tiene WhatsApp. Podemos enviar el código a ti y tú deberás proporcionárselo."}
-                                  </span>
-                                </label>
-                              )}
-
-                              {/* AJUSTE 1: confirmación explícita del fallback al remitente */}
-                              {!nipToSender && recipientIdentified && !recipientWhatsAppDeclared && (
-                                <label className="flex items-start gap-2 border-2 border-gray-200 p-3">
-                                  <input type="checkbox" checked={senderFallbackAccepted} onChange={(event) => setSenderFallbackAccepted(event.target.checked)} className="mt-0.5 h-4 w-4 accent-[#eb1902]" />
-                                  <span className="text-xs leading-5 text-gray-600">
-                                    <strong className="text-gray-900">Yo daré el código al destinatario.</strong>
-                                  </span>
-                                </label>
-                              )}
-
-                              <label className="flex items-start gap-2 border-2 border-gray-200 p-3">
-                                <input type="checkbox" checked={nipToSender} onChange={(event) => setNipToSender(event.target.checked)} className="mt-0.5 h-4 w-4 accent-[#eb1902]" />
-                                <span className="text-xs leading-5 text-gray-600">
-                                  <strong className="text-gray-900">Recibir el código yo (remitente)</strong>
-                                  <br />
-                                  {nipToSender
-                                    ? "El código llegará a tu WhatsApp y tú se lo darás al repartidor."
-                                    : "Elige esta opción si prefieres que el código no vaya al destinatario."}
-                                </span>
-                              </label>
-
-                              {nipChannel === null && !nipToSender && (
-                                <p className="border-2 border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800">
-                                  {recipientIdentified
-                                    ? "Confirma que tú darás el código, o activa «Recibir el código yo»."
-                                    : "Completa el destinatario o activa «Recibir el código yo»."}
-                                </p>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="space-y-3">
-                        <h4 className="font-semibold text-gray-900 flex items-center gap-2">
-                          <span className="flex h-6 w-6 items-center justify-center bg-[#eb1902] text-sm font-black text-white">2</span>
-                          Método de pago
-                        </h4>
-                        <SegmentedTabs
-                          value={method}
-                          onChange={setMethod}
-                          options={PAYMENT_METHODS}
-                          layoutId="mandado-payment-pill"
-                        />
-                        <p className="text-xs text-gray-500">
-                          {method === "card"
-                            ? "Pago seguro en línea con tu tarjeta."
-                            : method === "cash"
-                              ? "Paga en efectivo al momento de la entrega."
-                              : "Elige cómo quieres pagar."}
-                        </p>
-                      </div>
-
-                      <div className="mb-4 border-2 border-[#eb1902]/20 p-4">
-                        <div className="flex items-start gap-2">
-                          <CheckCircle className="w-5 h-5 text-[#70E000] flex-shrink-0 mt-0.5" />
-                          <div className="flex-1">
-                            <p className="text-sm font-semibold text-black">Todo listo</p>
-                            <p className="text-sm text-gray-600 mt-1">{draft.destination.label}</p>
-                            <p className="text-sm font-semibold mt-3">Servicio de mandado: ${draft.price.toFixed(2)} MXN</p>
-                            <div className="flex items-baseline justify-between pt-3 border-t-2 border-rose-200 mt-3">
-                              <span className="text-sm font-semibold text-gray-700">Total:</span>
-                              <span className="text-2xl font-bold text-black">${draft.price.toFixed(2)}</span>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-
-                      {error && <div className="flex items-start gap-2 border-2 border-[#eb1902]/30 bg-[#eb1902]/5 p-3 text-sm font-medium text-[#eb1902]">{error}</div>}
-
-                      <button onClick={submit} disabled={!ready || loading} className="flex w-full items-center justify-center gap-2.5 bg-[#eb1902] px-4 py-4 font-black uppercase tracking-wide text-white transition-colors hover:bg-[#c11300] active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-gray-200 disabled:text-gray-500">
-                        {loading ? <Loader2 className="w-5 h-5 animate-spin" /> : method === "cash" ? <Banknote className="w-5 h-5" /> : <CreditCard className="w-5 h-5" />}
-                        {loading ? "Procesando..." : method === "card" ? "Pagar con tarjeta" : method === "cash" ? "Pagar al recibir (Efectivo)" : "Elige un método de pago"}
-                      </button>
-
-                      <p className="mt-3 text-center text-xs leading-5 text-gray-500">
-                        Al continuar aceptas los{" "}
-                        <Link className="font-medium text-gray-600 underline underline-offset-2 transition-colors hover:text-[#eb1902]" href="/legal/terminos-clientes" target="_blank">Términos y Condiciones</Link>, el{" "}
-                        <Link className="font-medium text-gray-600 underline underline-offset-2 transition-colors hover:text-[#eb1902]" href="/legal/privacidad" target="_blank">Aviso de Privacidad</Link> y la{" "}
-                        <Link className="font-medium text-gray-600 underline underline-offset-2 transition-colors hover:text-[#eb1902]" href="/legal/cancelaciones-reembolsos" target="_blank">Política de Cancelaciones</Link>.
-                      </p>
-                    </>
-                  ) : (
-                    <div className="space-y-3">
-                      <div className="border-2 border-[#eb1902]/30 bg-[#eb1902]/5 p-3 text-sm text-rose-800">
-                        <span className="font-semibold block mb-1">Pago seguro con tarjeta:</span>
-                        Completa los detalles de tu tarjeta para finalizar tu pedido.
-                      </div>
-                      <div ref={stripeContainerRef} id="stripe-checkout-container" className="mt-4 bg-white w-full min-h-[400px] -mx-1 sm:mx-0" />
-                      <button onClick={() => setClientSecret(null)} className="w-full text-center text-sm font-semibold text-[#eb1902] hover:text-rose-800 underline pt-2">Cancelar y volver a métodos de pago</button>
-                    </div>
-                  )}
-
-                  <div className="border-2 border-gray-100 bg-gray-50 p-3">
-                    <div className="flex items-center justify-center py-2">
-                      <Image src="/Powered by Stripe - blurple.svg" alt="Powered by Stripe" width={120} height={40} className="h-auto" />
-                    </div>
+              {pinEnabled && (
+                <div className="mt-4 border-t-2 border-gray-100 pt-4">
+                  <Label>Código de entrega</Label>
+                  <p className="mt-1 text-[11px] text-gray-500">El repartidor lo pedirá al entregar.</p>
+                  <div className="mt-2 space-y-2">
+                    <NipOption
+                      title="Al destinatario"
+                      hint={recipientIdentified ? "Se lo pediremos a quien recibe." : "Escribe nombre y teléfono."}
+                      active={nipTarget === "recipient" && recipientIdentified}
+                      disabled={!recipientIdentified}
+                      onClick={() => setNipTarget("recipient")}
+                    />
+                    <NipOption
+                      title="A mí"
+                      hint="Llega a tu WhatsApp y tú lo compartes."
+                      active={nipTarget === "sender" || !recipientIdentified}
+                      onClick={() => setNipTarget("sender")}
+                    />
                   </div>
                 </div>
-              ) : isHydrated ? (
-                <button
-                  onClick={() => clerk.openSignIn({
-                    forceRedirectUrl: typeof window !== 'undefined' ? window.location.href : '/mandado/basket',
-                  })}
-                  className="mt-6 w-full bg-[#09193B] px-4 py-3.5 font-black uppercase tracking-wide text-white transition-colors hover:bg-[#0d2347] active:scale-[0.99]"
-                >
-                  Inicia sesión para continuar
-                </button>
-              ) : null}
-          </div>
+              )}
+            </div>
+          ) : step === 3 ? (
+            <button
+              type="button"
+              onClick={() => setStep(2)}
+              className="flex w-full items-center justify-between gap-3 border-2 border-gray-200 bg-white px-4 py-3 text-left transition-colors hover:border-gray-300"
+            >
+              <span className="min-w-0">
+                <Label>Contacto</Label>
+                <span className="mt-0.5 block truncate text-sm font-bold text-[#09193B]">
+                  {digits ? `+52 ${digits}` : "Completa tus datos"}
+                  {recipientName.trim() && ` · ${recipientName.trim()}`}
+                </span>
+              </span>
+              <Pencil className="h-4 w-4 shrink-0 text-[#EB1902]" aria-hidden />
+            </button>
+          ) : null}
+
+          {/* ── Paso 3: pago ───────────────────────────────────────────── */}
+          {step === 3 && (
+            <>
+              <div className="border-2 border-gray-200 bg-white p-4">
+                <div className="flex items-center justify-between gap-2 text-sm font-semibold text-[#09193B]">
+                  <span>Servicio de mandado</span>
+                  <span>${draft.price.toFixed(2)}</span>
+                </div>
+                {draft.mode === "purchase" && (
+                  <p className="mt-1 text-xs text-gray-500">Los productos se pagan aparte.</p>
+                )}
+                <div className="mt-3 flex items-baseline justify-between border-t-2 border-gray-200 pt-3">
+                  <span className="text-sm font-semibold text-gray-700">Total</span>
+                  <span className="text-2xl font-bold text-[#09193B]">
+                    ${priceParts[0]}
+                    <span className="text-sm">.{priceParts[1]}</span>
+                  </span>
+                </div>
+              </div>
+
+              {error && <CheckoutError>{error}</CheckoutError>}
+
+              <p className="pt-1 text-center text-[10px] leading-4 text-gray-400">
+                Al pagar aceptas los{" "}
+                <Link className="font-medium text-gray-600 underline underline-offset-2 transition-colors hover:text-[#EB1902]" href="/legal/terminos-clientes" target="_blank">
+                  Términos
+                </Link>
+                , el{" "}
+                <Link className="font-medium text-gray-600 underline underline-offset-2 transition-colors hover:text-[#EB1902]" href="/legal/privacidad" target="_blank">
+                  Aviso de Privacidad
+                </Link>{" "}
+                y la{" "}
+                <Link className="font-medium text-gray-600 underline underline-offset-2 transition-colors hover:text-[#EB1902]" href="/legal/cancelaciones-reembolsos" target="_blank">
+                  Política de Cancelaciones
+                </Link>
+                .
+              </p>
+            </>
+          )}
         </div>
       </div>
-    </div>
-  );
-}
 
-function RoutePoint({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex gap-3">
-      <MapPin className="mt-0.5 h-5 w-5 shrink-0 text-[#eb1902]" />
-      <div>
-        <p className="text-xs font-semibold text-gray-500">{label}</p>
-        <p className="mt-0.5 text-sm text-gray-800">{value}</p>
+      {/* Barra inferior fija: un avance por paso, igual que el checkout de restaurantes. */}
+      <div className="fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+0.75rem)] z-40 border-t-2 border-gray-200 bg-white px-4 pb-3 pt-3 lg:static lg:mt-3 lg:border-0 lg:bg-transparent lg:p-0">
+        <div className="mx-auto grid max-w-3xl grid-cols-1 gap-2.5">
+          {!isSignedIn ? (
+            isHydrated ? (
+              <button
+                onClick={() =>
+                  clerk.openSignIn({
+                    forceRedirectUrl:
+                      typeof window !== "undefined" ? window.location.href : "/mandado/basket",
+                  })
+                }
+                className="w-full bg-[#EB1902] px-4 py-3.5 text-sm font-black uppercase tracking-wide text-white transition-colors hover:bg-[#c11300]"
+              >
+                Inicia sesión para continuar
+              </button>
+            ) : null
+          ) : step === 1 ? (
+            <button
+              type="button"
+              onClick={() => setStep(2)}
+              className="w-full bg-[#EB1902] px-4 py-3.5 text-sm font-black uppercase tracking-wide text-white transition-colors hover:bg-[#c11300]"
+            >
+              Continuar
+            </button>
+          ) : step === 2 ? (
+            <button
+              type="button"
+              onClick={() => setStep(3)}
+              disabled={!contactReady}
+              className="w-full bg-[#EB1902] px-4 py-3.5 text-sm font-black uppercase tracking-wide text-white transition-colors hover:bg-[#c11300] disabled:cursor-not-allowed disabled:bg-gray-200 disabled:text-gray-500"
+            >
+              Continuar al pago
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => void submit("card")}
+                disabled={!contactReady || loading}
+                className="flex items-center justify-center gap-2.5 bg-[#09193B] px-4 py-3.5 text-white transition-colors hover:bg-[#0d2352] disabled:cursor-not-allowed disabled:bg-gray-200 disabled:text-gray-500"
+              >
+                {loading && pendingMethod === "card" ? (
+                  <Loader2 className="h-[18px] w-[18px] shrink-0 animate-spin" />
+                ) : (
+                  <CreditCard className="h-[18px] w-[18px] shrink-0" />
+                )}
+                <span className="text-sm font-black uppercase tracking-wide">
+                  {loading && pendingMethod === "card" ? "Procesando…" : "Tarjeta"}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void submit("cash")}
+                disabled={!contactReady || loading}
+                className="flex items-center justify-center gap-2.5 bg-[#EB1902] px-4 py-3.5 text-white transition-colors hover:bg-[#c11300] disabled:cursor-not-allowed disabled:bg-gray-200 disabled:text-gray-500"
+              >
+                {loading && pendingMethod === "cash" ? (
+                  <Loader2 className="h-[18px] w-[18px] shrink-0 animate-spin" />
+                ) : (
+                  <Banknote className="h-[18px] w-[18px] shrink-0" />
+                )}
+                <span className="text-sm font-black uppercase tracking-wide">
+                  {loading && pendingMethod === "cash" ? "Procesando…" : "Efectivo"}
+                </span>
+              </button>
+            </>
+          )}
+        </div>
       </div>
     </div>
   );

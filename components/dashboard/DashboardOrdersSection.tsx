@@ -99,7 +99,7 @@ export function DashboardOrdersSection({
             type="button"
             variant="outline"
             size="sm"
-            className="h-8 rounded-lg border-black/8 px-2.5 shadow-none hover:bg-gray-50"
+            className="h-8 rounded-none border-2 border-gray-200 px-2.5 text-gray-600 shadow-none hover:border-[#09193B] hover:text-[#09193B]"
             onClick={refreshCurrent}
           >
             <RefreshCw className={`h-4 w-4 ${currentOrdersLoading ? "animate-spin" : ""}`} />
@@ -111,22 +111,22 @@ export function DashboardOrdersSection({
       <DashboardPanelBody className="space-y-4">
         <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
           <Tabs value={view} onValueChange={(value) => setView(value as OrderViewKey)}>
-            <TabsList className="grid h-10 w-full grid-cols-3 rounded-lg border border-black/6 bg-[#f6f6f7] p-1 md:w-[360px]">
+            <TabsList className="grid h-10 w-full grid-cols-3 gap-1 rounded-none border-2 border-gray-200 bg-white p-0 md:w-[360px]">
               <TabsTrigger
                 value="activos"
-                className="rounded-md text-[13px] font-medium data-[state=active]:bg-white data-[state=active]:text-gray-950 data-[state=active]:shadow-[0_1px_2px_rgba(15,23,42,0.06)]"
+                className="h-full rounded-none text-[11px] font-black uppercase tracking-wide text-gray-500 shadow-none data-[state=active]:bg-[#09193B] data-[state=active]:text-white data-[state=active]:shadow-none"
               >
                 Activos
               </TabsTrigger>
               <TabsTrigger
                 value="hoy"
-                className="rounded-md text-[13px] font-medium data-[state=active]:bg-white data-[state=active]:text-gray-950 data-[state=active]:shadow-[0_1px_2px_rgba(15,23,42,0.06)]"
+                className="h-full rounded-none text-[11px] font-black uppercase tracking-wide text-gray-500 shadow-none data-[state=active]:bg-[#09193B] data-[state=active]:text-white data-[state=active]:shadow-none"
               >
                 Hoy
               </TabsTrigger>
               <TabsTrigger
                 value="historial"
-                className="rounded-md text-[13px] font-medium data-[state=active]:bg-white data-[state=active]:text-gray-950 data-[state=active]:shadow-[0_1px_2px_rgba(15,23,42,0.06)]"
+                className="h-full rounded-none text-[11px] font-black uppercase tracking-wide text-gray-500 shadow-none data-[state=active]:bg-[#09193B] data-[state=active]:text-white data-[state=active]:shadow-none"
               >
                 Historial
               </TabsTrigger>
@@ -134,7 +134,7 @@ export function DashboardOrdersSection({
           </Tabs>
 
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-            <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-[0.08em] text-gray-500">
+            <div className="flex items-center gap-2 text-[11px] font-black uppercase tracking-[0.14em] text-gray-500">
               <Filter className="h-3.5 w-3.5" />
               Filtros
             </div>
@@ -144,13 +144,13 @@ export function DashboardOrdersSection({
                 setFilters((current) => ({ ...current, type: value }))
               }
             >
-              <SelectTrigger className="h-9 w-full rounded-lg border-black/8 bg-white text-sm shadow-none sm:w-[170px]">
+              <SelectTrigger className="h-9 w-full rounded-none border-2 border-gray-200 bg-white text-sm font-bold text-[#09193B] shadow-none focus:ring-0 sm:w-[170px]">
                 <SelectValue placeholder="Tipo" />
               </SelectTrigger>
-              <SelectContent className="rounded-xl border-black/8 shadow-[0_10px_28px_rgba(15,23,42,0.08)]">
-                <SelectItem value="all">Todos los tipos</SelectItem>
-                <SelectItem value="home_delivery">Delivery</SelectItem>
-                <SelectItem value="click_collect">Pickup</SelectItem>
+              <SelectContent className="rounded-none border-2 border-gray-200 shadow-none">
+                <SelectItem value="all" className="rounded-none">Todos los tipos</SelectItem>
+                <SelectItem value="home_delivery" className="rounded-none">Delivery</SelectItem>
+                <SelectItem value="click_collect" className="rounded-none">Pickup</SelectItem>
               </SelectContent>
             </Select>
 
@@ -160,13 +160,13 @@ export function DashboardOrdersSection({
                 setFilters((current) => ({ ...current, status: value }))
               }
             >
-              <SelectTrigger className="h-9 w-full rounded-lg border-black/8 bg-white text-sm shadow-none sm:w-[210px]">
+              <SelectTrigger className="h-9 w-full rounded-none border-2 border-gray-200 bg-white text-sm font-bold text-[#09193B] shadow-none focus:ring-0 sm:w-[210px]">
                 <SelectValue placeholder="Estado" />
               </SelectTrigger>
-              <SelectContent className="rounded-xl border-black/8 shadow-[0_10px_28px_rgba(15,23,42,0.08)]">
-                <SelectItem value="all">Todos los estados</SelectItem>
+              <SelectContent className="rounded-none border-2 border-gray-200 shadow-none">
+                <SelectItem value="all" className="rounded-none">Todos los estados</SelectItem>
                 {Object.entries(statusConfig).map(([value, config]) => (
-                  <SelectItem key={value} value={value}>
+                  <SelectItem key={value} value={value} className="rounded-none">
                     {config.label}
                   </SelectItem>
                 ))}
@@ -174,7 +174,7 @@ export function DashboardOrdersSection({
             </Select>
           </div>
         </div>
-        <div className="space-y-3">
+        <div className="space-y-4">
         {filteredOrders.length === 0 ? (
           <DashboardEmptyState
             title="No hay pedidos para mostrar"

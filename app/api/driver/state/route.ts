@@ -27,6 +27,8 @@ type DriverOrderDTO = {
   etaMinutes: number | null;
   dispatchStatus: string;
   mandadoState: "assigned" | "pickup_arrival" | "en_route" | "destination_arrival" | "delivered" | null;
+  /** Sello del repartidor al recoger el pedido en la tienda (restaurantes). */
+  driverPickupCompletedAt: string | null;
   mandadoOriginLabel: string | null;
   mandadoDestinationLabel: string | null;
   mandadoDetails: string | null;
@@ -34,10 +36,14 @@ type DriverOrderDTO = {
   mandadoDestinationReference: string | null;
   /** Dirección de la tienda/punto de recogida (información secundaria). */
   storeAddress: string | null;
+  /** Logo de la tienda, ya dimensionado para la miniatura del panel. */
+  storeImageUrl: string | null;
   /** Qué recoger: nombres de productos (restaurantes) hasta 3. */
   itemsSummary: string[] | null;
-  /** Cantidad del primer producto (restaurantes). */
-  itemsQuantity: number | null;
+  /** Foto de cada producto del resumen, en el mismo orden. */
+  itemsImageUrls: (string | null)[] | null;
+  /** Cantidad de cada producto del resumen, en el mismo orden. */
+  itemsQuantities: (number | null)[] | null;
   paymentLabel: string;
   totalPrice: number;
   /** Nombre del cliente/destinatario (para el contexto de entrega). */
@@ -49,6 +55,8 @@ type DriverOrderDTO = {
 type DriverOfferDTO = {
   orderNumber: string;
   serviceKind: "restaurant" | "mandado";
+  /** Envío (delivery) o recibo (pickup): se muestra junto al cronómetro. */
+  orderType: "delivery" | "pickup" | null;
   storeName: string;
   destLabel: string;
   storeLat: number;
@@ -59,6 +67,16 @@ type DriverOfferDTO = {
   etaMinutes: number | null;
   paymentLabel: string;
   totalPrice: number;
+  /** Ganancia del repartidor por este servicio (null si el pedido no la trae). */
+  driverPayout: number | null;
+  /** Logo del restaurante (null en mandados o si la tienda no tiene imagen). */
+  storeImageUrl: string | null;
+  /** Dirección del punto de recogida (a dónde va el repartidor primero). */
+  storeAddress: string | null;
+  /** Zona/ciudad del punto de recogida (null en mandados: solo hay dirección). */
+  storeZone: string | null;
+  /** Zona/ciudad de entrega (título del destino, p. ej. "General Escobedo"). */
+  destZone: string | null;
   /** Ventana vigente: PENDING_DELIVERY = entrega; ACTIVE = respuesta (14 s). */
   offerExpiresAt: string;
   offerStatus: "pending_delivery" | "active" | null;
@@ -80,6 +98,15 @@ type DriverStateResponse = {
   location: { lat: number; lng: number } | null;
   orders: DriverOrderDTO[];
   offer: DriverOfferDTO | null;
+  demandSpots: {
+    id: string;
+    lat: number;
+    lng: number;
+    /** Minutos que el pedido lleva esperando repartidor (server clock). */
+    waitingMinutes: number;
+    /** Lugar del pedido (ciudad/colonia o negocio) para el aviso de demanda. */
+    label?: string | null;
+  }[];
   /** true ⇔ hay orden activa (servicio en curso, independiente de la sesión). */
   inService: boolean;
   /** true ⇔ sesión de disponibilidad vigente (disponible + disponibleHasta > now). */
@@ -100,6 +127,13 @@ function paymentLabel(paymentMethod?: string): string {
 
 function toFinite(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/** Imagen recortada a cuadrado 96×96 (miniatura 36 px, pantallas 2–3x). */
+function thumbnailUrl(url: string | null | undefined): string | null {
+  if (typeof url !== "string" || !url) return null;
+  const separator = url.includes("?") ? "&" : "?";
+  return `${url}${separator}w=96&h=96&fit=crop&auto=format`;
 }
 
 function deriveEstado(driver: {
@@ -143,16 +177,23 @@ function mapOrderDTO(order: OrderDoc): DriverOrderDTO {
     etaMinutes: estimateEtaMinutes(routeKm),
     dispatchStatus: order.dispatchStatus ?? "",
     mandadoState: mandadoDriverState(order as Parameters<typeof mandadoDriverState>[0]),
+    driverPickupCompletedAt: order.driverPickupCompletedAt ?? null,
     mandadoOriginLabel: order.mandadoOriginLabel ?? null,
     mandadoDestinationLabel: order.mandadoDestinationLabel ?? null,
     mandadoDetails: order.mandadoDetails ?? null,  mandadoOriginReference: order.mandadoOriginReference ?? null,
   mandadoDestinationReference: order.mandadoDestinationReference ?? null,
   storeAddress: order.storeAddress?.trim() ? order.storeAddress.trim() : null,
+  storeImageUrl: thumbnailUrl(order.storeImageUrl),
   /** Qué recoger: mandados usan `mandadoDetails`; restaurantes, los productos. */
   itemsSummary: Array.isArray(order.itemsSummary)
     ? order.itemsSummary.filter((item): item is string => typeof item === "string" && item.length > 0)
     : null,
-  itemsQuantity: typeof order.itemsQuantity === "number" ? order.itemsQuantity : null,
+  itemsImageUrls: Array.isArray(order.itemsImageUrls)
+    ? order.itemsImageUrls.map((url) => thumbnailUrl(url))
+    : null,
+  itemsQuantities: Array.isArray(order.itemsQuantities)
+    ? order.itemsQuantities.map((q) => toFinite(q))
+    : null,
   paymentLabel: paymentLabel(order.paymentMethod),
   totalPrice: Number(order.totalPrice ?? 0),
   customerName: order.customerName?.trim() ? order.customerName.trim() : null,
@@ -173,6 +214,12 @@ function mapOfferDTO(order: OrderDoc, serverNow: string): DriverOfferDTO {
   return {
     orderNumber: order.orderNumber,
     serviceKind: (order.serviceKind === "mandado" ? "mandado" : "restaurant") as "restaurant" | "mandado",
+    orderType:
+      order.orderType === "pickup"
+        ? "pickup"
+        : order.orderType === "delivery"
+          ? "delivery"
+          : null,
     storeName: order.storeName ?? "Tienda",
     destLabel: order.destLabel ?? "Ver pedido",
     storeLat: storeLat ?? 0,
@@ -183,6 +230,15 @@ function mapOfferDTO(order: OrderDoc, serverNow: string): DriverOfferDTO {
     etaMinutes: estimateEtaMinutes(routeKm),
     paymentLabel: paymentLabel(order.paymentMethod),
     totalPrice: Number(order.totalPrice ?? 0),
+    // La ganancia del repartidor NUNCA se deriva del total del cliente.
+    driverPayout:
+      order.driverPayout != null && Number.isFinite(Number(order.driverPayout))
+        ? Number(order.driverPayout)
+        : null,
+    storeImageUrl: thumbnailUrl(order.storeImageUrl),
+    storeAddress: order.storeAddress?.trim() ? order.storeAddress.trim() : null,
+    storeZone: order.storeZone?.trim() ? order.storeZone.trim() : null,
+    destZone: order.destZone?.trim() ? order.destZone.trim() : null,
     offerExpiresAt: order.deliveryOfertaExpiresAt ?? "",
     offerStatus:
       order.offerStatus === "pending_delivery" || order.offerStatus === "active"
@@ -241,7 +297,7 @@ export async function GET() {
     // (ventana de respuesta); ambas mantienen `deliveryOfertaExpiresAt` vigente.
     const offerQuery = `*[_type == "order" && offeredTo._ref == $driverId && dispatchStatus == "offered" && !defined(repartidorAsignado) && status != "delivered" && status != "cancelled" && defined(deliveryOfertaExpiresAt) && deliveryOfertaExpiresAt > $now] | order(orderDate asc)[0]{
       _id, _rev, orderNumber, serviceKind, orderType, orderStatus, status, dispatchStatus,
-      paymentMethod, totalPrice, deliveryOfertaExpiresAt,
+      paymentMethod, totalPrice, driverPayout, deliveryOfertaExpiresAt,
       offerStatus, offerId, offerCreatedAt, offerDeliveryDeadlineAt, offerShownAt,
       "repartidorAsignadoRef": repartidorAsignado._ref,
       "offeredToRef": offeredTo._ref,
@@ -253,7 +309,11 @@ export async function GET() {
       "destLat": coalesce(shippingAddress.latitude, mandadoDestination.lat),
       "destLng": coalesce(shippingAddress.longitude, mandadoDestination.lng),
       "mandadoOriginLabel": mandadoOrigin.label,
-      "mandadoDestinationLabel": mandadoDestination.label
+      "mandadoDestinationLabel": mandadoDestination.label,
+      "storeImageUrl": affiliateStore->image.asset->url,
+      "storeAddress": coalesce(affiliateStore->address.street, mandadoOrigin.label),
+      "storeZone": affiliateStore->address.city,
+      "destZone": coalesce(shippingAddress.city, mandadoDestination.label)
     }`;
 
     const { backendClient } = await import("@/sanity/lib/backendClient");
@@ -264,6 +324,45 @@ export async function GET() {
     });
 
     const offer = rawOffer ? mapOfferDTO(rawOffer, serverNow) : null;
+
+    // Pedidos en cola (sin repartidor): coordenadas de recogida + antigüedad.
+    const rawWaiting = await backendClient.fetch<
+      {
+        id: string;
+        lat: number;
+        lng: number;
+        label?: string | null;
+        orderDate?: string | null;
+        scheduledDispatchAt?: string | null;
+      }[]
+    >(
+      `*[_type == "order" && dispatchStatus == "waiting_for_driver" && !defined(repartidorAsignado) && !defined(offeredTo) && status != "delivered" && status != "cancelled" && orderStatus != "cancelled" && orderStatus != "delivered" && orderStatus != "completed"][0...10]{
+        "id": _id,
+        "lat": coalesce(affiliateStore->coordinates.latitude, mandadoOrigin.lat),
+        "lng": coalesce(affiliateStore->coordinates.longitude, mandadoOrigin.lng),
+        "label": coalesce(affiliateStore->address.city, affiliateStore->address.street, affiliateStore->name, mandadoOrigin.label),
+        orderDate,
+        scheduledDispatchAt
+      }`
+    ).catch(() => []);
+    const nowMs = now;
+    const demandSpots = (rawWaiting ?? [])
+      .map((s) => {
+        const lat = toFinite(s.lat);
+        const lng = toFinite(s.lng);
+        if (lat === null || lng === null) return null;
+        // Un pedido programado espera desde que entra a la cola de despacho,
+        // no desde que el cliente lo creó.
+        const startedAt = s.scheduledDispatchAt ?? s.orderDate ?? null;
+        const startedMs = startedAt ? new Date(startedAt).getTime() : NaN;
+        const waitingMinutes = Number.isFinite(startedMs)
+          ? Math.max(0, Math.round((nowMs - startedMs) / 60_000))
+          : 0;
+        return { id: s.id, lat, lng, waitingMinutes, label: s.label ?? null };
+      })
+      .filter(
+        (s): s is NonNullable<typeof s> => s !== null
+      );
 
     // Diagnostic: log clock comparison
     if (offer?.offerExpiresAt) {
@@ -291,6 +390,7 @@ export async function GET() {
       location,
       orders,
       offer,
+      demandSpots,
       inService,
       sessionValid,
       aceptaNuevasOfertas: repartidor.aceptaNuevasOfertas !== false,

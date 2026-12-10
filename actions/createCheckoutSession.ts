@@ -7,6 +7,7 @@ import { BasketItem } from "@/store/store";
 import { OrderAddressInput, OrderItemInput, validateAndQuoteOrder } from "@/lib/order-pricing";
 import { backendClient } from "@/sanity/lib/backendClient";
 import { assertCurrentLegalAcceptance } from "@/lib/legal-config";
+import { sanitizeText } from "@/lib/utils";
 import { resolvePromotionCode, type AutoPromotion } from "@/lib/stripe-promotion";
 import type { FulfillmentSelection } from "@/lib/fulfillment-schedule";
 
@@ -98,6 +99,20 @@ async function getEligibleAutoPromotion(orderType: "delivery" | "pickup", paymen
   );
   if (!promotion) return null;
   return resolvePromotionCode(getStripe(), promotion);
+}
+
+// Stripe rechaza valores de metadata de más de 500 caracteres. Los textos que
+// vienen de Sanity pueden traer unicode invisible (zero-width, BOM) que infla
+// el largo sin verse en pantalla, así que se limpian y se recortan antes de
+// enviarlos.
+const STRIPE_METADATA_MAX_LENGTH = 500;
+
+function toStripeMetadata(record: Record<string, string>): Record<string, string> {
+  const clean: Record<string, string> = {};
+  for (const [key, value] of Object.entries(record)) {
+    clean[key] = sanitizeText(value).slice(0, STRIPE_METADATA_MAX_LENGTH);
+  }
+  return clean;
 }
 
 export async function createCheckoutSession(items: GroupedBasketItem[], metadata: Metadata) {
@@ -203,7 +218,7 @@ export async function createCheckoutSession(items: GroupedBasketItem[], metadata
         currency: "mxn",
         unit_amount: Math.round(item.unitTotalPrice * 100),
         product_data: {
-          name: String(frontendProduct?.name || "Producto").slice(0, 250),
+          name: sanitizeText(frontendProduct?.name || "Producto").slice(0, 250),
           description: `Product ID: ${item.product._ref}`.slice(0, 500),
           metadata: {
             id: String(item.product._ref).slice(0, 500),
@@ -248,7 +263,7 @@ export async function createCheckoutSession(items: GroupedBasketItem[], metadata
 
   const createSession = (promotionCode?: string | null) => stripe.checkout.sessions.create({
     customer: customerId,
-    metadata: stripeMetadata,
+    metadata: toStripeMetadata(stripeMetadata),
     mode: "payment",
     ...(promotionCode ? { discounts: [{ promotion_code: promotionCode }] } : { allow_promotion_codes: true }),
     payment_method_types: ["card"],

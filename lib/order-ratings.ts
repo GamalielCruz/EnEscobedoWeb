@@ -59,9 +59,6 @@ export const RATING_WINDOW_HOURS = 72;
  */
 export const RATING_WINDOW_SIZE = 50;
 
-export const RATING_ANONYMITY_NOTE =
-  "Tu evaluación es anónima: la otra persona no sabe quién la calificó ni de qué pedido viene.";
-
 const HOUR_MS = 60 * 60 * 1000;
 
 /**

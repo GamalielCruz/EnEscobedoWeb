@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import Image from "next/image";
 import {
   CheckCircle2,
   KeyRound,
@@ -73,26 +74,53 @@ function EntityChip({ stage }: { stage: DriveNavPhase }) {
  * Sin duplicar tienda ni dirección: eso vive solo en la línea secundaria.
  */
 function PickupHighlight({ order }: { order: DriverOrder }) {
-  const lines: string[] = [];
+  // Cada renglón lleva su propia foto de producto (mismo orden que el
+  // resumen); si no hay imagen se conserva el icono de paquete.
+  const rows: {
+    key: string;
+    text: string;
+    imageUrl: string | null;
+    quantity: number | null;
+  }[] = [];
   if (order.mandadoDetails) {
-    lines.push(order.mandadoDetails);
+    rows.push({ key: "mandado", text: order.mandadoDetails, imageUrl: null, quantity: null });
   } else if (order.itemsSummary && order.itemsSummary.length > 0) {
     order.itemsSummary.forEach((name, index) => {
-      const quantity = index === 0 && order.itemsQuantity && order.itemsQuantity > 1 ? order.itemsQuantity : null;
-      lines.push(quantity ? `${quantity}× ${name}` : name);
+      rows.push({
+        key: `${index}-${name}`,
+        text: name,
+        imageUrl: order.itemsImageUrls?.[index] ?? null,
+        quantity: order.itemsQuantities?.[index] ?? null,
+      });
     });
   }
-  if (lines.length === 0) return null;
+  if (rows.length === 0) return null;
   return (
-    <div className="mt-2 border-l-4 border-orange-400 bg-orange-50/70 px-3 py-2">
-      {lines.map((line) => (
-        <p
-          key={line}
-          className="flex items-start gap-2 text-sm font-bold leading-snug text-[#09193B]"
+    <div className="mt-2 border-l-4 border-[#EB1902] bg-[#EB1902]/5 px-3 py-2">
+      {rows.map((row) => (
+        <div
+          key={row.key}
+          className="flex items-center gap-2 text-sm font-bold leading-snug text-[#09193B]"
         >
-          <Package className="mt-0.5 h-4 w-4 shrink-0 text-orange-500" />
-          {line}
-        </p>
+          {row.imageUrl ? (
+            <Image
+              src={row.imageUrl}
+              alt={row.text}
+              width={96}
+              height={96}
+              sizes="36px"
+              className="h-9 w-9 shrink-0 bg-white object-cover"
+            />
+          ) : (
+            <Package className="h-4 w-4 shrink-0 text-[#EB1902]" />
+          )}
+          <span className="min-w-0 flex-1">{row.text}</span>
+          {row.quantity && row.quantity > 0 ? (
+            <span className="shrink-0 text-sm font-black tabular-nums text-[#EB1902]">
+              x{row.quantity}
+            </span>
+          ) : null}
+        </div>
       ))}
     </div>
   );
@@ -249,21 +277,11 @@ export function DriveOrderDetails({
           <p className="mt-3 text-lg font-extrabold leading-snug text-[#09193B]">
             Recoge tu pedido
           </p>
-          <PickupHighlight order={order} />
-          {/* Tienda/dirección: información SECUNDARIA, una sola vez.
-              Si la cabecera ya muestra el nombre, aquí solo queda la
-              dirección (y la referencia si existe). */}
-          <LocationLine
-            label={pickupLabel}
-            address={order.storeAddress}
-            reference={order.mandadoOriginReference}
-            hidden={pickupLabel === headerDestination}
-          />
-
-          <MoneyRow order={order} />
 
           {/* Confirmación por deslizaje: SOLO EN el punto. La llegada se
-              detecta sola (GPS); sin paso visual "Llegué al punto". */}
+              detecta sola (GPS); sin paso visual "Llegué al punto". Va antes
+              del detalle para que la acción quede a la vista sin desplazar
+              el cuerpo de la hoja. */}
           {stage === "at_pickup" && (
             <div className="mt-3">
               <DriveSwipeConfirm
@@ -276,6 +294,19 @@ export function DriveOrderDetails({
           {error && (
             <p className="mt-2 text-xs font-medium text-red-500">{error}</p>
           )}
+
+          <PickupHighlight order={order} />
+          {/* Tienda/dirección: información SECUNDARIA, una sola vez.
+              Si la cabecera ya muestra el nombre, aquí solo queda la
+              dirección (y la referencia si existe). */}
+          <LocationLine
+            label={pickupLabel}
+            address={order.storeAddress}
+            reference={order.mandadoOriginReference}
+            hidden={pickupLabel === headerDestination}
+          />
+
+          <MoneyRow order={order} />
         </>
       )}
 
@@ -284,15 +315,9 @@ export function DriveOrderDetails({
           <p className="mt-3 text-lg font-extrabold leading-snug text-[#09193B]">
             Entrega tu pedido
           </p>
-          <LocationLine
-            label={deliveryLabel}
-            reference={order.mandadoDestinationReference}
-            hidden={deliveryLabel === headerDestination}
-          />
 
-          <MoneyRow order={order} />
-
-          {/* Confirmación por deslizaje: SOLO EN el destino. */}
+          {/* Confirmación por deslizaje: SOLO EN el destino, y antes del
+              detalle para que la acción quede visible sin scroll. */}
           {stage === "at_delivery" && (
             <div className="mt-3">
               <DriveSwipeConfirm
@@ -305,6 +330,14 @@ export function DriveOrderDetails({
           {error && (
             <p className="mt-2 text-xs font-medium text-red-500">{error}</p>
           )}
+
+          <LocationLine
+            label={deliveryLabel}
+            reference={order.mandadoDestinationReference}
+            hidden={deliveryLabel === headerDestination}
+          />
+
+          <MoneyRow order={order} />
         </>
       )}
 
