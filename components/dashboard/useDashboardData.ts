@@ -39,6 +39,7 @@ export function useDashboardData() {
   const [productsLoading, setProductsLoading] = React.useState(false);
   const [refreshingProducts, setRefreshingProducts] = React.useState(false);
   const [availableCategories, setAvailableCategories] = React.useState<CategoryOption[]>([]);
+  const [categoryOrdering, setCategoryOrdering] = React.useState<string[]>([]);
 
   const [storeConfig, setStoreConfig] = React.useState<StoreConfig | null>(null);
   const [storeConfigLoading, setStoreConfigLoading] = React.useState(false);
@@ -83,9 +84,17 @@ export function useDashboardData() {
     queryParams: historyQueryParams,
   });
 
+  // Activos de cualquier fecha: siguen pendientes aunque hayan pasado de dia.
+  const activeOrdersHook = useOrderNotifications({
+    storeId: selectedStoreId,
+    enabled: Boolean(selectedStoreId),
+    queryParams: { scope: "active" },
+    notifyOnNewOrders: false,
+  });
+
   const activeOrders = React.useMemo(
-    () => todayOrdersHook.orders.filter((order) => !finalStatuses.includes(order.status)),
-    [todayOrdersHook.orders]
+    () => activeOrdersHook.orders.filter((order) => !finalStatuses.includes(order.status)),
+    [activeOrdersHook.orders]
   );
 
   const metrics = React.useMemo(() => {
@@ -205,7 +214,27 @@ export function useDashboardData() {
     const response = await fetch(`/api/dashboard/categories?storeId=${selectedStoreId}`, { cache: "no-store" });
     const data = await response.json();
     setAvailableCategories(data.categories || []);
+    setCategoryOrdering(data.categoryOrder || []);
   }, [selectedStoreId]);
+
+  const saveCategoryOrder = React.useCallback(
+    async (categoryIds: string[]) => {
+      if (!selectedStoreId) return false;
+      const response = await fetch("/api/dashboard/categories", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ storeId: selectedStoreId, categoryIds }),
+      });
+      const data = await response.json();
+      if (!response.ok || !data.success) {
+        alert(data.error || "No se pudo guardar el orden de categorías");
+        return false;
+      }
+      setCategoryOrdering(categoryIds);
+      return true;
+    },
+    [selectedStoreId]
+  );
 
   const createCategory = React.useCallback(async (title: string) => {
     if (!selectedStoreId) return null;
@@ -295,8 +324,16 @@ export function useDashboardData() {
 
   const updateOrderStatus = React.useCallback(
     async (orderId: string, orderNumber: string, status: string) => {
-      todayOrdersHook.updateOrderLocally(orderId, { status });
-      historyOrdersHook.updateOrderLocally(orderId, { status });
+      // "preparing"/"ready" no cambian el estado del pedido: solo la preparación.
+      const optimistic =
+        status === "preparing"
+          ? { preparationStatus: "in_preparation" }
+          : status === "ready"
+            ? { preparationStatus: "completed" }
+            : { status };
+      todayOrdersHook.updateOrderLocally(orderId, optimistic);
+      historyOrdersHook.updateOrderLocally(orderId, optimistic);
+      activeOrdersHook.updateOrderLocally(orderId, optimistic);
 
       const response = await fetch("/api/dashboard/store-orders", {
         method: "PATCH",
@@ -305,14 +342,16 @@ export function useDashboardData() {
       });
 
       if (!response.ok) {
+        await activeOrdersHook.refresh();
         await todayOrdersHook.refresh();
         await historyOrdersHook.refresh();
       } else {
+        activeOrdersHook.refresh();
         todayOrdersHook.refresh();
         historyOrdersHook.refresh();
       }
     },
-    [todayOrdersHook, historyOrdersHook]
+    [activeOrdersHook, todayOrdersHook, historyOrdersHook]
   );
 
   const uploadProductImage = React.useCallback(async (file: File) => {
@@ -359,6 +398,8 @@ export function useDashboardData() {
         if (formState.optionGroups.length > 0) {
           changes.optionGroups = formState.optionGroups;
         }
+        changes.allowSpecialInstructions = formState.allowSpecialInstructions;
+        changes.acceptsAllergyRequests = formState.acceptsAllergyRequests;
 
         const response = await fetch("/api/dashboard/product-update-requests", {
           method: "POST",
@@ -380,6 +421,8 @@ export function useDashboardData() {
             image: formState.image,
             categories: formState.categories.length > 0 ? formState.categories : undefined,
             optionGroups: formState.optionGroups.length > 0 ? formState.optionGroups : undefined,
+            allowSpecialInstructions: formState.allowSpecialInstructions,
+            acceptsAllergyRequests: formState.acceptsAllergyRequests,
           }),
         });
         const data = await response.json();
@@ -517,7 +560,10 @@ export function useDashboardData() {
     productsLoading,
     refreshingProducts,
     availableCategories,
+    categoryOrdering,
     activeOrders,
+    activeOrdersLoading: activeOrdersHook.isLoading,
+    activeLastUpdate: activeOrdersHook.lastUpdate,
     todayOrders: todayOrdersHook.orders,
     historyOrders: historyOrdersHook.orders,
     todayOrdersLoading: todayOrdersHook.isLoading,
@@ -540,9 +586,10 @@ export function useDashboardData() {
     submitProduct,
     updateProductAvailability,
     saveProductOrder,
+    saveCategoryOrder,
     submitStoreChanges,
     refreshRequests,
-    refreshActiveOrders: todayOrdersHook.refresh,
+    refreshActiveOrders: activeOrdersHook.refresh,
     refreshTodayOrders: todayOrdersHook.refresh,
     refreshHistoryOrders: historyOrdersHook.refresh,
   };

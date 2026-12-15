@@ -15,6 +15,7 @@ export type OrderItem = {
       priceDelta?: number;
     }>;
   }>;
+  allergies?: string[];
   notes?: string;
 };
 
@@ -35,6 +36,8 @@ export type Order = {
   items: OrderItem[];
   totalAmount: number;
   status: string;
+  /** Preparación en cocina: "in_preparation" / "completed" cuando aplica. */
+  preparationStatus?: string | null;
   estimatedPickupDate?: string;
   notes?: string;
   createdAt: string;
@@ -50,6 +53,8 @@ interface UseOrderNotificationsOptions {
   onNewOrder?: (order: Order) => void;
   pollingInterval?: number; // en milisegundos, default 15000 (15 segundos)
   queryParams?: Record<string, string>;
+  /** Si es false, no reproduce sonido ni dispara onNewOrder. Util para consultas auxiliares. */
+  notifyOnNewOrders?: boolean;
 }
 
 interface UseOrderNotificationsReturn {
@@ -67,6 +72,7 @@ export function useOrderNotifications({
   pollingInterval = 30000,
   onNewOrder,
   queryParams,
+  notifyOnNewOrders = true,
 }: UseOrderNotificationsOptions): UseOrderNotificationsReturn {
   const [orders, setOrders] = useState<Order[]>([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -157,7 +163,7 @@ export function useOrderNotifications({
       
 
       // Detectar nuevos pedidos comparando IDs
-      if (!isFirstLoadRef.current) {
+      if (notifyOnNewOrders && !isFirstLoadRef.current) {
         const currentOrderIds = new Set(fetchedOrders.map((o) => o._id));
         const newOrderIds = Array.from(currentOrderIds).filter(
           (id) => !previousOrderIdsRef.current.has(id)
@@ -213,7 +219,7 @@ export function useOrderNotifications({
     } finally {
       setIsLoading(false);
     }
-  }, [storeId, enabled, onNewOrder, playNotificationSound, serializedQueryParams]);
+  }, [storeId, enabled, onNewOrder, playNotificationSound, serializedQueryParams, notifyOnNewOrders]);
 
   const refresh = useCallback(() => {
     isFirstLoadRef.current = true; // Forzar sonido de notificación si hay nuevos

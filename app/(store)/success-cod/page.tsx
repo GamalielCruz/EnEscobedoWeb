@@ -23,6 +23,12 @@ export default function SuccessCODPage() {
 
     if (orderNum) {
       setOrderNumber(orderNum);
+      // UX estilo Uber: tras confirmar, el cliente aterriza en Mis Pedidos con
+      // el seguimiento en vivo (Buscando repartidor → asignado).
+      const tracked = searchParams?.get("track");
+      if (tracked !== "0") {
+        router.replace(`/orders?order=${encodeURIComponent(orderNum)}`);
+      }
       return;
     }
 

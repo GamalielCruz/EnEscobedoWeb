@@ -2,55 +2,69 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 
-import { Button } from "@/components/ui/button";
 import { LoadingOrbs } from "@/components/Loader";
 import useBasketStore from "@/store/store";
 
+/**
+ * /success — pantalla de espera del pago con tarjeta.
+ *
+ * Stripe regresa aquí con session_id y orderNumber. Confirmamos la orden con
+ * /api/checkout/confirm (que también arranca el despacho) y, en cuanto existe,
+ * pasamos a Mis Pedidos con el seguimiento en vivo. Esta página no muestra el
+ * comprobante: solo espera.
+ */
 export default function SuccessPage() {
   const searchParams = useSearchParams();
+  const router = useRouter();
   const orderNumber = searchParams?.get("orderNumber") ?? "";
-const sessionId = searchParams?.get("session_id") ?? "";
+  const sessionId = searchParams?.get("session_id") ?? "";
   const clearBasket = useBasketStore((state) => state.clearBasket);
-  const [confirmationError, setConfirmationError] = useState<string | null>(
-    null
-  );
-  const [isConfirming, setIsConfirming] = useState(false);
+  const [confirmationError, setConfirmationError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (orderNumber) {
-      clearBasket();
-    }
+    if (orderNumber) clearBasket();
   }, [orderNumber, clearBasket]);
 
+  // Sin orden no hay nada que confirmar ni que esperar.
   useEffect(() => {
-    if (!sessionId) {
-      return;
+    if (!orderNumber) {
+      router.replace("/orders");
     }
+  }, [orderNumber, router]);
+
+  // Sin session_id (visita directa o flujo sin tarjeta) la orden ya existe.
+  useEffect(() => {
+    if (!orderNumber || sessionId) return;
+    router.replace(`/orders?order=${encodeURIComponent(orderNumber)}`);
+  }, [orderNumber, sessionId, router]);
+
+  useEffect(() => {
+    if (!sessionId || !orderNumber) return;
 
     let cancelled = false;
 
     const confirmOrder = async () => {
       try {
-        setIsConfirming(true);
-        setConfirmationError(null);
-
         const response = await fetch("/api/checkout/confirm", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({
-            sessionId,
-            orderNumber,
-          }),
+          body: JSON.stringify({ sessionId, orderNumber }),
         });
 
         const data = await response.json();
 
         if (!response.ok || !data.success) {
           throw new Error(data?.error || "No se pudo confirmar la orden");
+        }
+
+        // La orden ya existe en Sanity (confirm es síncrono y además arranca
+        // el despacho): ahora sí es seguro abrir su seguimiento.
+        if (!cancelled) {
+          router.replace(`/orders?order=${encodeURIComponent(orderNumber)}`);
         }
       } catch (error) {
         if (!cancelled) {
@@ -60,10 +74,6 @@ const sessionId = searchParams?.get("session_id") ?? "";
               : "No se pudo confirmar la orden"
           );
         }
-      } finally {
-        if (!cancelled) {
-          setIsConfirming(false);
-        }
       }
     };
 
@@ -72,91 +82,33 @@ const sessionId = searchParams?.get("session_id") ?? "";
     return () => {
       cancelled = true;
     };
-  }, [sessionId, orderNumber]);
+  }, [sessionId, orderNumber, router]);
 
-  return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-gray-50">
-      <div className="mx-4 w-full max-w-2xl rounded-xl bg-white p-12 shadow-lg">
-        <div className="mb-8 flex justify-center">
-          <div className="flex h-16 w-16 items-center justify-center rounded-full bg-green-100">
-            <svg
-              className="h-8 w-8 text-green-600"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M5 13l4 4L19 7"
-              />
-            </svg>
-          </div>
-        </div>
-
-        <div className="text-center">
-          <h1 className="mb-2 text-2xl font-bold text-gray-800">
-            Compra exitosa
+  if (confirmationError) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-gray-50 px-4">
+        <div className="w-full max-w-sm border-2 border-gray-200 bg-white p-6 text-center">
+          <p className="text-[11px] font-black uppercase tracking-[0.22em] text-[#EB1902]">
+            Pago recibido
+          </p>
+          <h1 className="mt-2 text-lg font-black text-[#09193B]">
+            No pudimos sincronizar tu pedido
           </h1>
-
-          <div className="mb-6 border-y border-gray-200 py-6">
-            <p className="mb-4 text-lg text-gray-600">
-              Tu pedido ha sido procesado con exito y pronto sera enviado.
-            </p>
-
-            <div className="space-y-2">
-              {orderNumber && (
-                <p className="flex items-center space-x-5 text-lg">
-                  <span>Numero de orden:</span>
-                  <span className="font-mono text-sm text-green-600">
-                    {orderNumber}
-                  </span>
-                </p>
-              )}
-            </div>
-          </div>
-
-          <div className="space-y-4">
-            <p className="text-gray-600">
-              Un mensaje de confirmacion ha sido enviado a tu correo
-              electronico.
-            </p>
-
-            {sessionId && isConfirming && (
-              <div className="rounded-lg bg-amber-50 py-3 text-amber-800">
-                <LoadingOrbs label="Confirmando tu pedido con la tienda..." />
-              </div>
-            )}
-
-            {sessionId && !isConfirming && !confirmationError && (
-              <p className="ui-enter text-sm text-green-700">
-                Pedido confirmado y sincronizado con la tienda.
-              </p>
-            )}
-
-            {confirmationError && (
-              <p className="text-sm text-red-600">
-                El pago fue exitoso, pero hubo un problema al sincronizar el
-                pedido: {confirmationError}
-              </p>
-            )}
-
-            <div className="flex flex-col justify-center gap-4 sm:flex-row">
-              <Button
-                asChild
-                className="rounded-lg bg-green-600 px-6 py-3 font-medium text-white transition-colors hover:bg-green-700"
-              >
-                <Link href="orders">Ver mis pedidos</Link>
-              </Button>
-
-              <Button asChild variant="outline">
-                <Link href="/">Volver a la tienda</Link>
-              </Button>
-            </div>
-          </div>
+          <p className="mt-2 text-sm leading-5 text-gray-500">{confirmationError}</p>
+          <Link
+            href="/orders"
+            className="mt-5 inline-block border-2 border-[#09193B] px-5 py-2.5 text-[11px] font-black uppercase tracking-wide text-[#09193B] transition-colors hover:bg-[#09193B] hover:text-white"
+          >
+            Ver mis pedidos
+          </Link>
         </div>
       </div>
+    );
+  }
+
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-gray-50 px-4">
+      <LoadingOrbs label="Confirmando tu pedido…" />
     </div>
   );
 }

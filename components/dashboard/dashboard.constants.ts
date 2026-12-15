@@ -23,20 +23,20 @@ export const sidebarItems: Array<{
 ];
 
 export const statusConfig: Record<string, { label: string; color: string }> = {
-  pending: { label: "Pendiente", color: "border border-amber-200 bg-amber-50 text-amber-800" },
-  paid: { label: "Pagado", color: "border border-[#20096F]/10 bg-[#eff2ff] text-[#20096F]" },
-  pending_delivery: { label: "Pendiente entrega", color: "border border-amber-200 bg-amber-50 text-amber-800" },
-  pending_pickup: { label: "Pendiente de recoger", color: "border border-amber-200 bg-amber-50 text-amber-800" },
-  processing: { label: "Preparando", color: "border border-[#850C22]/10 bg-[#fff3f4] text-[#850C22]" },
-  shipped: { label: "En camino", color: "border border-sky-200 bg-sky-50 text-sky-800" },
-  ready_for_pickup: { label: "Listo para recoger", color: "border border-[#9943ED]/10 bg-[#f6f0ff] text-[#6d33bf]" },
-  completed: { label: "Completado", color: "border border-gray-200 bg-gray-50 text-gray-700" },
-  delivered: { label: "Entregado", color: "border border-gray-200 bg-gray-50 text-gray-700" },
-  picked_up: { label: "Recogido", color: "border border-gray-200 bg-gray-50 text-gray-700" },
-  cancelled: { label: "Cancelado", color: "border border-[#EB1902]/10 bg-[#fff1ef] text-[#EB1902]" },
-  failed: { label: "Fallido", color: "border border-[#EB1902]/10 bg-[#fff1ef] text-[#EB1902]" },
-  approved: { label: "Aprobada", color: "border border-[#20096F]/10 bg-[#eff2ff] text-[#20096F]" },
-  rejected: { label: "Rechazada", color: "border border-[#EB1902]/10 bg-[#fff1ef] text-[#EB1902]" },
+  pending: { label: "Pendiente", color: "border-2 border-amber-300 bg-amber-50 text-amber-800" },
+  paid: { label: "Pagado", color: "border-2 border-[#20096F] bg-[#eff2ff] text-[#20096F]" },
+  pending_delivery: { label: "Pendiente entrega", color: "border-2 border-amber-300 bg-amber-50 text-amber-800" },
+  pending_pickup: { label: "Pendiente de recoger", color: "border-2 border-amber-300 bg-amber-50 text-amber-800" },
+  processing: { label: "Preparando", color: "border-2 border-[#EB1902] bg-[#fff3f0] text-[#EB1902]" },
+  shipped: { label: "En camino", color: "border-2 border-[#09193B]/30 bg-[#eff2ff] text-[#09193B]" },
+  ready_for_pickup: { label: "Listo para recoger", color: "border-2 border-[#9943ED]/40 bg-[#f6f0ff] text-[#6d33bf]" },
+  completed: { label: "Completado", color: "border-2 border-gray-200 bg-white text-gray-600" },
+  delivered: { label: "Entregado", color: "border-2 border-gray-200 bg-white text-gray-600" },
+  picked_up: { label: "Recogido", color: "border-2 border-gray-200 bg-white text-gray-600" },
+  cancelled: { label: "Cancelado", color: "border-2 border-[#EB1902] bg-[#fff3f0] text-[#EB1902]" },
+  failed: { label: "Fallido", color: "border-2 border-[#EB1902] bg-[#fff3f0] text-[#EB1902]" },
+  approved: { label: "Aprobada", color: "border-2 border-[#20096F] bg-[#eff2ff] text-[#20096F]" },
+  rejected: { label: "Rechazada", color: "border-2 border-[#EB1902] bg-[#fff3f0] text-[#EB1902]" },
 };
 
 export const finalStatuses = ["completed", "cancelled", "delivered", "picked_up", "failed"];

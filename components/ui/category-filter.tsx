@@ -56,15 +56,15 @@ export function CategoryFilter({
     setShowSwipeIndicator(false);
   };
 
+  // El filtro ya no alterna: cada categoría se selecciona y navega a su
+  // sección (antes un segundo toque volvía a "Todo").
   const handleCategorySelect = (categoryId: string) => {
-    const newCategoryId = selectedCategory === categoryId ? "" : categoryId;
-
     if (onCategoryChange) {
       // If callback is provided, use it (controlled component)
-      onCategoryChange(newCategoryId || null);
+      onCategoryChange(categoryId);
     } else {
       // Otherwise use internal state (uncontrolled component)
-      setInternalSelectedCategory(newCategoryId);
+      setInternalSelectedCategory(categoryId);
     }
   };
 
@@ -77,19 +77,6 @@ export function CategoryFilter({
         onTouchStart={handleScroll}
         style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
       >
-        {/* Todas las categorías */}
-        <button
-          onClick={() => handleCategorySelect("")}
-          className={cn(
-            "text-base font-medium whitespace-nowrap transition-colors ml-2 pb-2 border-b-2 flex-shrink-0",
-            selectedCategory === ""
-              ? "text-black border-black"
-              : "text-gray-500 border-transparent hover:text-gray-700"
-          )}
-        >
-          Todo
-        </button>
-
         {/* Category items */}
         {categories.map((category) => {
           const displayName = category.title || category.name || "Sin nombre";
@@ -99,7 +86,7 @@ export function CategoryFilter({
               key={category._id}
               onClick={() => handleCategorySelect(category._id)}
               className={cn(
-                "text-base font-medium whitespace-nowrap transition-colors pb-2 border-b-2 flex-shrink-0",
+                "text-base font-medium whitespace-nowrap transition-colors ml-2 pb-2 border-b-2 flex-shrink-0",
                 selectedCategory === category._id
                   ? "text-black border-black"
                   : "text-gray-500 border-transparent hover:text-gray-700"

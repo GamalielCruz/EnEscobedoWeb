@@ -8,12 +8,121 @@ import Link from "next/link";
 import useBasketStore from "@/store/store";
 import { SignInButton, useAuth, useUser } from "@clerk/nextjs";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, useRef, useMemo } from "react";
-import { SafeLocationBasedStoreSelector } from '@/components/SafeLocationBasedStoreSelector';
-import { calculateDistance } from '@/lib/clickCollect';
-import { Truck, Store, CreditCard, Banknote, MapPin, X, CheckCircle, Loader2 } from "lucide-react";
+import { useEffect, useState, useRef, useMemo, useCallback } from "react";
+import { useHydration } from "@/hooks/useHydration";
+import { Store, CreditCard, Banknote, MapPin, X, Loader2, RefreshCw, Pencil, AlertCircle, Phone } from "lucide-react";
 import ModernDeliveryFlow from '@/components/ModernDeliveryFlow';
 import { getStoreOperationalState, getStoreServiceTiming } from "@/lib/storeOperationalState";
+import {
+  customerAddressStorageKey,
+  normalizeCustomerAddress,
+  parseCustomerAddress,
+} from "@/lib/customer-address";
+import type { FulfillmentSelection } from "@/lib/fulfillment-schedule";
+import { calculateOrderTotal, PLATFORM_SERVICE_FEE_MXN } from "@/lib/platform-service-fee";
+import { AddressSelector } from "@/components/AddressSelector";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import type { CustomerAddress as StoredCustomerAddress } from "@/lib/customer-address";
+
+/** Motocicleta: lucide no incluye un icono de moto en esta versión. Se usa el
+ *  trazado de `motorbike` de Tabler (MIT), que comparte el mismo estilo de
+ *  trazo de 24×24, 2 px y `currentColor` que el resto de iconos. */
+function MotoIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <circle cx="5" cy="16" r="3" />
+      <circle cx="19" cy="16" r="3" />
+      <path d="M7.5 14h5l4-4H6m1.5 4l4-4" />
+      <path d="M13 6h2l1.5 3l2 4" />
+    </svg>
+  );
+}
+
+/** Encabezado de los campos de teléfono: icono en bloque navy y título
+ *  tipográfico, en vez del emoji suelto. */
+function PhoneHeading({ children }: { children: string }) {
+  return (
+    <div className="flex items-center gap-2.5">
+      <span className="flex h-8 w-8 shrink-0 items-center justify-center bg-[#09193B] text-white">
+        <Phone className="h-4 w-4" aria-hidden />
+      </span>
+      <p className="text-sm font-black text-[#09193B]">{children}</p>
+    </div>
+  );
+}
+
+/** Campo de WhatsApp: prefijo +52 en bloque navy y número tipográfico, con el
+ *  mismo lenguaje recto que el resto del checkout. */
+function PhoneField({
+  id,
+  value,
+  placeholder,
+  onChange,
+  onClear,
+  disabled,
+}: {
+  id?: string;
+  value: string;
+  placeholder: string;
+  onChange: (value: string) => void;
+  onClear?: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <div className="flex items-stretch border-2 border-gray-200 bg-white transition-colors focus-within:border-[#09193B]">
+      <span className="flex select-none items-center border-r-2 border-gray-200 bg-gray-50 px-3 text-sm font-black text-[#09193B]">
+        +52
+      </span>
+      <input
+        id={id}
+        type="tel"
+        inputMode="numeric"
+        autoComplete="tel-national"
+        maxLength={10}
+        placeholder={placeholder}
+        value={value}
+        onChange={(event) =>
+          onChange(event.target.value.replace(/\D/g, "").slice(0, 10))
+        }
+        disabled={disabled}
+        className="min-w-0 flex-1 bg-transparent px-3 py-3 text-sm font-bold tracking-wide text-[#09193B] placeholder:font-medium placeholder:text-gray-400 focus:outline-none disabled:opacity-50"
+      />
+      {onClear && value.replace(/\D/g, "").length > 0 && (
+        <button
+          type="button"
+          onClick={onClear}
+          className="px-3 text-gray-400 transition-colors hover:text-gray-600"
+          aria-label="Limpiar"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Alerta de error del checkout: mismo lenguaje que las tarjetas del flujo
+ *  (borde recto, icono en rojo de marca, texto navy). */
+function CheckoutError({ children }: { children: string }) {
+  return (
+    <div
+      role="alert"
+      className="mt-2 flex items-start gap-2 border-2 border-[#EB1902] bg-red-50 px-3 py-2.5 text-sm font-semibold text-[#09193B]"
+    >
+      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#EB1902]" aria-hidden />
+      <span>{children}</span>
+    </div>
+  );
+}
 
 interface SavedStoreInfo {
   storeId: string;
@@ -23,6 +132,34 @@ interface SavedStoreInfo {
   estimatedDelivery: string;
   customerAddress?: unknown;
 }
+
+type StoreServiceTypes = {
+  delivery?: boolean;
+  pickup?: boolean;
+  isOpen?: boolean;
+  manualOperationalStatus?: "open" | "closed" | "auto";
+  highDemandMode?: boolean;
+  operatingHours?: Record<string, string>;
+  commercial?: { serviceFee?: number; onlinePaymentsEnabled?: boolean; premiumBadgeEnabled?: boolean };
+  deliveryAvailability?: {
+    available: boolean;
+    provider: "restaurant" | "elmenu";
+    connectedDrivers: number | null;
+  };
+};
+
+type CheckoutDraft = {
+  version: 1;
+  updatedAt: number;
+  serviceType: "delivery" | "pickup" | null;
+  deliveryNotes: string;
+  fulfillmentSelection: FulfillmentSelection | null;
+};
+
+const CHECKOUT_DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+const checkoutDraftStorageKey = (userId: string, storeId: string) =>
+  `checkoutDraft:v1:${userId}:${storeId}`;
 
 const cleanDisplayText = (value: unknown, fallback = "") => {
   return String(value || fallback)
@@ -56,6 +193,22 @@ const fetchStoreServiceTypes = async (storeId: string) => {
   }
 };
 
+/** Normaliza la respuesta de /api/store-service-types al estado que usa la UI.
+ *  Vive fuera del componente para que la carga inicial y el botón de
+ *  "revisar repartidores" apliquen exactamente el mismo mapeo. */
+const toStoreServiceTypes = (storeConfig: any): StoreServiceTypes | null =>
+  storeConfig?.serviceTypes
+    ? {
+        ...storeConfig.serviceTypes,
+        deliveryAvailability: storeConfig.deliveryAvailability,
+        isOpen: storeConfig.isOpen,
+        manualOperationalStatus: storeConfig.manualOperationalStatus,
+        highDemandMode: storeConfig.highDemandMode,
+        operatingHours: storeConfig.operatingHours,
+        commercial: storeConfig.commercial,
+      }
+    : null;
+
 const isVisibleBasketProduct = (product: any) => {
   const approvalStatus = product?.approvalStatus;
   return approvalStatus !== "pending" && approvalStatus !== "rejected" && product?.isVisible !== false;
@@ -68,9 +221,13 @@ function BasketPage() {
   const { isSignedIn } = useAuth();
   const { user } = useUser();
   const router = useRouter();
+  // El JS de Clerk carga asíncrono: se renderiza su UI solo tras el montaje
+  // para evitar hydration mismatches intermitentes (SignInButton/UserButton).
+  const isHydrated = useHydration();
 
   const [isClient, setIsClient] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [method, setMethod] = useState<"card" | "cash" | null>("card");
   const [hasStoreSaved, setHasStoreSaved] = useState(false);
   const [savedStoreInfo, setSavedStoreInfo] = useState<SavedStoreInfo | null>(null);
   const [selectedStore, setSelectedStore] = useState<any | null>(null);
@@ -84,6 +241,8 @@ function BasketPage() {
   const [showPickupPhoneForm, setShowPickupPhoneForm] = useState(false);
   const [pickupPhone, setPickupPhone] = useState("");
   const [pickupError, setPickupError] = useState("");
+  const [codPhoneError, setCodPhoneError] = useState("");
+  const [pickupPhoneError, setPickupPhoneError] = useState("");
   const [cardError, setCardError] = useState("");
   const [clientSecret, setClientSecret] = useState<string | null>(null);
   const [showCardPhoneForm, setShowCardPhoneForm] = useState(false);
@@ -92,9 +251,27 @@ function BasketPage() {
   const [cardPhoneError, setCardPhoneError] = useState("");
   const [editingPhone, setEditingPhone] = useState(false);
   const [deliveryNotes, setDeliveryNotes] = useState("");
-  const [legalAccepted, setLegalAccepted] = useState(false);
+  // 1 = carrito/servicio, 2 = entrega o retiro, 3 = pago. Solo el paso
+  // actual se expande; los completados quedan en una línea editable.
+  const [step, setStep] = useState<1 | 2 | 3>(1);
+  // Paso completado que el cliente abre desde su cuadro del encabezado.
+  const [stepPreview, setStepPreview] = useState<1 | 2 | 3 | null>(null);
+  const stepsRef = useRef<HTMLDivElement | null>(null);
+  const [pickupStoreError, setPickupStoreError] = useState<string | null>(null);
+  const [pickupReloadToken, setPickupReloadToken] = useState(0);
+  // Solo se reserva espacio inferior para la barra fija cuando el carrito
+  // llega a su zona; así un carrito corto no genera scroll de más.
+  const [needsCartBarSpace, setNeedsCartBarSpace] = useState(false);
+
+  const [fulfillmentSelection, setFulfillmentSelection] = useState<FulfillmentSelection | null>(null);
+  const [storeServiceTypes, setStoreServiceTypes] = useState<StoreServiceTypes | null>(null);
+  const [refreshingAvailability, setRefreshingAvailability] = useState(false);
+  const [hydratedDraftKey, setHydratedDraftKey] = useState<string | null>(null);
+  const [addressDialogOpen, setAddressDialogOpen] = useState(false);
+  const [changingAddress, setChangingAddress] = useState(false);
   const checkoutRef = useRef<any>(null);
   const stripeContainerRef = useRef<HTMLDivElement>(null);
+  const cartListRef = useRef<HTMLDivElement>(null);
 
   // Derive persisted phone & consent from Clerk publicMetadata (cross-device)
   const clerkPhone = (user?.publicMetadata?.phone as string) ?? "";
@@ -192,15 +369,29 @@ function BasketPage() {
   }, [clientSecret]);
 
   useEffect(() => {
+    // Mandados vive en su propia "app" (ruta /mandado/basket con su layout y
+    // header propios). Los enlaces antiguos /basket?service=mandado se
+    // redirigen para no romperse.
+    const mandadoRequested = new URLSearchParams(window.location.search).get("service") === "mandado";
+    if (mandadoRequested) {
+      router.replace("/mandado/basket");
+      return;
+    }
     setIsClient(true);
-    
-    // Verificar si hay una tienda guardada
+
+    // Verificar si hay una tienda guardada. Solo se usa como referencia para
+    // los datos de la sucursal: la dirección de entrega NO se hereda entre
+    // pedidos, porque cada carrito nuevo debe elegir a dónde se envía.
     const checkStoreSaved = () => {
       const savedStore = localStorage.getItem('clickCollectStore');
       if (savedStore) {
-        const storeData = JSON.parse(savedStore);
-        setHasStoreSaved(true);
-        setSavedStoreInfo(storeData);
+        try {
+          const storeData = JSON.parse(savedStore);
+          setHasStoreSaved(true);
+          setSavedStoreInfo(storeData);
+        } catch {
+          localStorage.removeItem('clickCollectStore');
+        }
       } else {
         setHasStoreSaved(false);
         setSavedStoreInfo(null);
@@ -222,33 +413,153 @@ function BasketPage() {
     const handleStoreSelected = () => {
       checkStoreSaved();
     };
+    const handleAddressChanged = (event: Event) => {
+      const address = normalizeCustomerAddress((event as CustomEvent).detail);
+      if (address) setCustomerAddress(address);
+    };
     
     window.addEventListener('storeSelected', handleStoreSelected);
+    window.addEventListener('customerAddressChanged', handleAddressChanged);
     
     return () => {
       window.removeEventListener('storeSelected', handleStoreSelected);
+      window.removeEventListener('customerAddressChanged', handleAddressChanged);
     };
-  }, []);
+  }, [user?.id]);
 
   // Obtener el ID de la tienda de los productos en el carrito (si aplica)
 
   const cartStoreId = (groupedItems[0]?.product?.affiliateStore as any)?._ref || (groupedItems[0]?.product?.affiliateStore as any)?._id;
+  const platformServiceFee = storeServiceTypes?.commercial?.serviceFee ?? PLATFORM_SERVICE_FEE_MXN;
+  const onlinePaymentsEnabled = storeServiceTypes?.commercial?.onlinePaymentsEnabled !== false;
   useEffect(() => {
-    // Si hay un store guardado en localStorage, cargarlo
+    // La entrega arranca en blanco en cada pedido: ni dirección, ni sucursal,
+    // ni costo heredados del checkout anterior. El paso 2 ofrece la libreta de
+    // direcciones para elegir una (o confirmar una nueva).
     const saved = localStorage.getItem('clickCollectStore');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        setSelectedStore(parsed);
-        setCustomerAddress(parsed.customerAddress || null);
-        setShippingCost(parsed.shippingCost ?? null);
-        setHasStoreSaved(true);
-        setSavedStoreInfo(parsed);
-      } catch (e) {
-        // ignore
-      }
+    if (!saved) return;
+    try {
+      const parsed = JSON.parse(saved);
+      if (parsed.storeId && cartStoreId && parsed.storeId !== cartStoreId) return;
+      setHasStoreSaved(true);
+      setSavedStoreInfo(parsed);
+    } catch (e) {
+      // ignore
     }
-  }, []);
+  }, [cartStoreId]);
+
+  useEffect(() => {
+    if (!cartStoreId) {
+      setStoreServiceTypes(null);
+      return;
+    }
+
+    let active = true;
+    fetchStoreServiceTypes(cartStoreId).then((storeConfig) => {
+      if (active) setStoreServiceTypes(toStoreServiceTypes(storeConfig));
+    });
+    return () => {
+      active = false;
+    };
+  }, [cartStoreId]);
+
+  // Vuelve a consultar la disponibilidad de repartidores: el usuario puede
+  // revisar si ya hay alguno sin recargar la página.
+  const refreshStoreAvailability = useCallback(async () => {
+    if (!cartStoreId || refreshingAvailability) return;
+    setRefreshingAvailability(true);
+    try {
+      const storeConfig = await fetchStoreServiceTypes(cartStoreId);
+      setStoreServiceTypes(toStoreServiceTypes(storeConfig));
+    } finally {
+      setRefreshingAvailability(false);
+    }
+  }, [cartStoreId, refreshingAvailability]);
+
+  useEffect(() => {
+    if (!storeServiceTypes) return;
+    const deliverySupported =
+      storeServiceTypes.delivery === true &&
+      storeServiceTypes.deliveryAvailability?.available !== false;
+    const pickupSupported = storeServiceTypes.pickup === true;
+
+    if (serviceType === "delivery" && !deliverySupported) {
+      setServiceType(pickupSupported ? "pickup" : null);
+    } else if (serviceType === "pickup" && !pickupSupported) {
+      setServiceType(deliverySupported ? "delivery" : null);
+    } else if (!serviceType && deliverySupported !== pickupSupported) {
+      setServiceType(deliverySupported ? "delivery" : "pickup");
+    }
+  }, [serviceType, storeServiceTypes]);
+
+  const checkoutDraftKey =
+    user?.id && cartStoreId ? checkoutDraftStorageKey(user.id, cartStoreId) : null;
+
+  useEffect(() => {
+    if (!checkoutDraftKey) return;
+    setHydratedDraftKey(null);
+    setServiceType(null);
+    setDeliveryNotes("");
+    setFulfillmentSelection(null);
+
+    try {
+      const saved = localStorage.getItem(checkoutDraftKey);
+      if (saved) {
+        const draft = JSON.parse(saved) as Partial<CheckoutDraft>;
+        const isCurrent =
+          draft.version === 1 &&
+          typeof draft.updatedAt === "number" &&
+          Date.now() - draft.updatedAt <= CHECKOUT_DRAFT_TTL_MS;
+        if (!isCurrent) {
+          localStorage.removeItem(checkoutDraftKey);
+        } else {
+          if (draft.serviceType === "delivery" || draft.serviceType === "pickup") {
+            setServiceType(draft.serviceType);
+          }
+          if (typeof draft.deliveryNotes === "string") {
+            setDeliveryNotes(draft.deliveryNotes.slice(0, 500));
+          }
+
+          const selection = draft.fulfillmentSelection;
+          if (selection?.timing === "asap") {
+            setFulfillmentSelection({ timing: "asap" });
+          } else if (
+            selection?.timing === "scheduled" &&
+            typeof selection.scheduledSlot?.startAt === "string" &&
+            typeof selection.scheduledSlot?.endAt === "string"
+          ) {
+            setFulfillmentSelection(selection as FulfillmentSelection);
+          }
+        }
+      }
+    } catch {
+      localStorage.removeItem(checkoutDraftKey);
+    } finally {
+      setHydratedDraftKey(checkoutDraftKey);
+    }
+  }, [checkoutDraftKey]);
+
+  useEffect(() => {
+    if (!checkoutDraftKey || hydratedDraftKey !== checkoutDraftKey) return;
+    const draft: CheckoutDraft = {
+      version: 1,
+      updatedAt: Date.now(),
+      serviceType,
+      deliveryNotes,
+      fulfillmentSelection,
+    };
+    try {
+      localStorage.setItem(checkoutDraftKey, JSON.stringify(draft));
+    } catch {
+      // El checkout sigue funcionando aunque el navegador bloquee almacenamiento local.
+    }
+  }, [checkoutDraftKey, deliveryNotes, fulfillmentSelection, hydratedDraftKey, serviceType]);
+
+  const clearCheckoutDraft = () => {
+    try {
+      if (checkoutDraftKey) localStorage.removeItem(checkoutDraftKey);
+    } catch {}
+  };
 
   useEffect(() => {
     if (serviceType !== 'pickup') return;
@@ -262,6 +573,7 @@ function BasketPage() {
 
     const hydratePickupStore = async () => {
       setIsPickupStoreLoading(true);
+      setPickupStoreError(null);
 
       try {
         const response = await fetch(`/api/nearest-store?filterStoreId=${cartStoreId}`);
@@ -325,7 +637,12 @@ function BasketPage() {
         console.error('Error loading pickup store details:', error);
 
         const fallbackStore = groupedItems[0]?.product?.affiliateStore as any;
-        if (!fallbackStore || isCancelled) return;
+        if (!fallbackStore || isCancelled) {
+          if (!isCancelled) {
+            setPickupStoreError("No pudimos cargar tu sucursal de retiro. Intenta de nuevo.");
+          }
+          return;
+        }
         const storeConfig = await fetchStoreServiceTypes(cartStoreId);
         const normalizedFallbackStore = {
           ...fallbackStore,
@@ -357,6 +674,7 @@ function BasketPage() {
           highDemandMode: normalizedFallbackStore.highDemandMode,
         });
         setShippingCost(0);
+        setPickupStoreError(null);
       } finally {
         if (!isCancelled) {
           setIsPickupStoreLoading(false);
@@ -369,7 +687,85 @@ function BasketPage() {
     return () => {
       isCancelled = true;
     };
-  }, [serviceType, cartStoreId, groupedItems, savedStoreInfo]);
+  }, [serviceType, cartStoreId, groupedItems, savedStoreInfo, pickupReloadToken]);
+
+  // La programación de horarios está oculta por ahora: todo pedido va "lo antes
+  // posible". Se fuerza al elegir servicio/tienda, de modo que también se
+  // descarta un horario que viniera en el borrador guardado.
+  useEffect(() => {
+    if (!serviceType || !selectedStore) return;
+    setFulfillmentSelection((current) =>
+      current?.timing === "asap" ? current : { timing: "asap" }
+    );
+  }, [serviceType, selectedStore]);
+
+  // La barra de servicio es fija en móvil. Solo necesita un colchón inferior
+  // cuando el final de la lista queda dentro de su zona; si el carrito cabe
+  // en pantalla, no se agrega espacio ni aparece scroll innecesario.
+  useEffect(() => {
+    if (!isClient || step !== 1) return;
+
+    const update = () => {
+      const list = cartListRef.current;
+      if (!list) return;
+      const target = (list.lastElementChild as HTMLElement | null) ?? list;
+      const listBottom = target.getBoundingClientRect().bottom + window.scrollY;
+      setNeedsCartBarSpace(listBottom > window.innerHeight - 170);
+    };
+
+    update();
+    window.addEventListener("resize", update);
+    const timer = window.setTimeout(update, 200);
+
+    return () => {
+      window.removeEventListener("resize", update);
+      window.clearTimeout(timer);
+    };
+  }, [isClient, step, groupedItems]);
+
+  // Entrega completa (dirección confirmada + sucursal + costo): pasar directo
+  // al pago. Antes se pedía un botón más de "Confirmar ubicación", que se
+  // sentía como confirmar la dirección por segunda vez.
+  const deliveryReadyForPayment = Boolean(
+    serviceType === "delivery" && customerAddress && selectedStore && shippingCost !== null
+  );
+  // Solo avanza cuando la entrega se completa estando ya en el paso 2. Si la
+  // dirección y el costo vienen restaurados de una compra anterior, el paso se
+  // muestra para revisarlo en lugar de saltar al pago como si ya estuviera
+  // confirmado en este pedido.
+  const autoPaymentRef = useRef(false);
+  useEffect(() => {
+    if (!deliveryReadyForPayment || changingAddress) {
+      autoPaymentRef.current = false;
+      return;
+    }
+    if (step !== 2) {
+      autoPaymentRef.current = true;
+      return;
+    }
+    if (autoPaymentRef.current) return;
+    autoPaymentRef.current = true;
+    setStepPreview(null);
+    setStep(3);
+  }, [deliveryReadyForPayment, step, changingAddress]);
+
+  // La vista del paso abierto se cierra sola a los 4 s o al tocar fuera de los pasos.
+  useEffect(() => {
+    if (stepPreview === null) return;
+
+    const timeout = window.setTimeout(() => setStepPreview(null), 4000);
+    const closeOnOutsidePress = (event: PointerEvent) => {
+      if (stepsRef.current && !stepsRef.current.contains(event.target as Node)) {
+        setStepPreview(null);
+      }
+    };
+    document.addEventListener("pointerdown", closeOnOutsidePress);
+
+    return () => {
+      window.clearTimeout(timeout);
+      document.removeEventListener("pointerdown", closeOnOutsidePress);
+    };
+  }, [stepPreview]);
 
   if (!isClient) {
     return <Loader />;
@@ -377,19 +773,19 @@ function BasketPage() {
 
   if (groupedItems.length === 0) {
     return (
-      <div className="container mx-auto p-4 flex flex-col items-center justify-center min-h-[60vh] mt-20">
-        <div className="text-center space-y-4">
-          <div className="w-24 h-24 mx-auto bg-gray-100 rounded-full flex items-center justify-center">
-            <Store className="w-12 h-12 text-gray-400" />
+      <div className="min-h-screen bg-gray-50 px-4 pb-8 pt-4 sm:pt-6">
+        <div className="container mx-auto flex min-h-[60vh] max-w-7xl items-center justify-center">
+          <div className="w-full max-w-lg border-2 border-gray-200 bg-white p-8 text-center">
+            <Store className="mx-auto h-12 w-12 text-gray-300" />
+            <h1 className="mt-4 text-xl font-black text-[#09193B]">Tu carrito está vacío</h1>
+            <p className="mt-2 text-sm text-gray-500">Agrega productos para comenzar tu compra</p>
+            <button
+              onClick={() => router.push('/')}
+              className="mt-6 bg-[#eb1902] px-5 py-3 font-black uppercase tracking-wide text-white transition-colors hover:bg-[#c11300]"
+            >
+              Ir a comprar
+            </button>
           </div>
-          <h1 className="text-2xl font-bold text-gray-800">Tu carrito está vacío</h1>
-          <p className="text-gray-600">Agrega productos para comenzar tu compra</p>
-          <button
-            onClick={() => router.push('/')}
-            className="mt-4 px-6 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
-          >
-            Ir a comprar
-          </button>
         </div>
       </div>
     );
@@ -403,12 +799,9 @@ function BasketPage() {
 
   const handleCheckout = async (overridePhone?: string) => {
     if (!isSignedIn) return;
-    if (!legalAccepted) {
-      setCardError("Acepta los documentos legales vigentes para continuar.");
-      return;
-    }
-    if (selectedStore && !getStoreOperationalStateLegacy(selectedStore).effectiveIsOpen) {
-      setCardPhoneError("La tienda seleccionada esta cerrada temporalmente.");
+
+    if (!fulfillmentSelection) {
+      setCardPhoneError("Elige lo antes posible o un horario programado.");
       return;
     }
 
@@ -417,6 +810,8 @@ function BasketPage() {
     const digitsOnly = phoneToUse.replace(/\D/g, "");
 
     if (digitsOnly.length < 10) {
+      // El aviso vive junto al campo: asegúrate de que esté visible.
+      setShowCardPhoneForm(true);
       setCardPhoneError("Ingresa un número de teléfono válido de 10 dígitos");
       return;
     }
@@ -432,7 +827,7 @@ function BasketPage() {
 
     try {
       const subtotal = useBasketStore.getState().getTotalPrice();
-      const totalAmount = subtotal + (serviceType === 'delivery' ? (shippingCost ?? 0) : 0);
+      const totalAmount = calculateOrderTotal({ productsSubtotal: subtotal, shippingFee: serviceType === 'delivery' ? (shippingCost ?? 0) : 0, platformServiceFee });
       if (totalAmount < 10) {
         setCardError("El monto total mínimo para pagar con tarjeta es de $10.00 MXN. Por favor agrega más productos o selecciona un método de pago en efectivo.");
         setIsLoading(false);
@@ -448,7 +843,12 @@ function BasketPage() {
         phone: `52${digitsOnly.slice(-10)}`,
         whatsappConsent: "true",
         deliveryNotes: deliveryNotes.trim() || undefined,
-        legalAccepted,
+        legalAccepted: true,
+        fulfillmentTiming: fulfillmentSelection.timing,
+        scheduledSlot:
+          fulfillmentSelection.timing === "scheduled"
+            ? fulfillmentSelection.scheduledSlot
+            : undefined,
       };
 
       // Add delivery/pickup info if available
@@ -489,6 +889,9 @@ function BasketPage() {
 
       if (!response.ok) {
         console.error("Error en /api/checkout-session", data);
+        if (data?.code === "DELIVERY_SLOT_UNAVAILABLE") {
+          setFulfillmentSelection(null);
+        }
         const backendError = data?.details?.message || data?.error || "Error al crear la sesión de checkout";
         throw new Error(backendError);
       }
@@ -512,6 +915,7 @@ function BasketPage() {
 
   const handleCashOnDeliveryStart = (forceEdit = false) => {
     setCodError("");
+    setCodPhoneError("");
     setCashOnDeliveryPhone((prev) => prev || clerkPhone || user?.primaryPhoneNumber?.phoneNumber || "");
     setShowCodPhoneForm(forceEdit || !hasPhoneAndConsent);
   };
@@ -526,10 +930,6 @@ function BasketPage() {
       setCodError("Tu carrito está vacío");
       return;
     }
-    if (!legalAccepted) {
-      setCodError("Acepta los documentos legales vigentes para continuar.");
-      return;
-    }
 
     if (serviceType !== 'delivery') {
       setCodError("Este flujo solo aplica para entrega a domicilio");
@@ -541,8 +941,8 @@ function BasketPage() {
       return;
     }
 
-    if (!getStoreOperationalStateLegacy(selectedStore).effectiveIsOpen) {
-      setCodError("La tienda seleccionada esta cerrada temporalmente.");
+    if (!fulfillmentSelection) {
+      setCodError("Elige lo antes posible o un horario programado.");
       return;
     }
 
@@ -559,7 +959,7 @@ function BasketPage() {
     const resolvedCodPhone = showCodPhoneForm ? cashOnDeliveryPhone.trim() : (clerkPhone || cashOnDeliveryPhone).trim();
 
     if (!resolvedCodPhone) {
-      setCodError("Ingresa tu número de teléfono");
+      setCodPhoneError("Ingresa tu número de teléfono");
       return;
     }
 
@@ -580,6 +980,8 @@ function BasketPage() {
         },
         quantity: item.quantity,
         customizations: item.customizations ?? {},
+        notes: item.notes,
+        allergies: item.allergies,
         customPrice: item.customPrice ?? item.product.price,
       }));
 
@@ -613,7 +1015,12 @@ function BasketPage() {
             phone: resolvedCodPhone,
             shippingAddress: normalizedAddress,
             deliveryNotes: deliveryNotes.trim() || undefined,
-            legalAccepted,
+            legalAccepted: true,
+            fulfillmentTiming: fulfillmentSelection.timing,
+            scheduledSlot:
+              fulfillmentSelection.timing === "scheduled"
+                ? fulfillmentSelection.scheduledSlot
+                : undefined,
             storeInfo: {
               storeId: selectedStoreId,
               storeName: selectedStoreName,
@@ -630,11 +1037,15 @@ function BasketPage() {
       const result = await response.json();
 
       if (!response.ok || !result.success) {
+        if (result.code === "DELIVERY_SLOT_UNAVAILABLE") {
+          setFulfillmentSelection(null);
+        }
         throw new Error(result.error || "No se pudo procesar la orden.");
       }
 
       // Persist phone to Clerk for cross-device use
       await savePhoneToClerk(resolvedCodPhone, true);
+      clearCheckoutDraft();
       clearBasket();
       window.location.href = `/success-cod?orderNumber=${orderNumber}`;
     } catch (error: any) {
@@ -647,6 +1058,7 @@ function BasketPage() {
 
   const handlePickupStart = (forceEdit = false) => {
     setPickupError("");
+    setPickupPhoneError("");
     setPickupPhone((prev) => prev || clerkPhone || user?.primaryPhoneNumber?.phoneNumber || "");
     setShowPickupPhoneForm(forceEdit || !hasPhoneAndConsent);
   };
@@ -661,10 +1073,6 @@ function BasketPage() {
       setPickupError("Tu carrito está vacío");
       return;
     }
-    if (!legalAccepted) {
-      setPickupError("Acepta los documentos legales vigentes para continuar.");
-      return;
-    }
 
     if (serviceType !== 'pickup') {
       setPickupError("Este flujo solo aplica para retiro en local");
@@ -676,14 +1084,14 @@ function BasketPage() {
       return;
     }
 
-    if (!getStoreOperationalStateLegacy(selectedStore).effectiveIsOpen) {
-      setPickupError("La sucursal seleccionada no esta disponible en este momento.");
+    if (!fulfillmentSelection) {
+      setPickupError("Elige lo antes posible o un horario programado.");
       return;
     }
 
     const resolvedPickupPhone = hasPhoneAndConsent && !showPickupPhoneForm ? clerkPhone : pickupPhone.trim();
     if (!resolvedPickupPhone) {
-      setPickupError("Ingresa tu número de teléfono");
+      setPickupPhoneError("Ingresa tu número de teléfono");
       return;
     }
 
@@ -704,6 +1112,8 @@ function BasketPage() {
         },
         quantity: item.quantity,
         customizations: item.customizations ?? {},
+        notes: item.notes,
+        allergies: item.allergies,
         customPrice: item.customPrice ?? item.product.price,
       }));
 
@@ -728,20 +1138,29 @@ function BasketPage() {
           storePhone: selectedStorePhone,
           estimatedDelivery,
           items: payloadItems,
-          total: useBasketStore.getState().getTotalPrice(),
+          total: calculateOrderTotal({ productsSubtotal: useBasketStore.getState().getTotalPrice(), platformServiceFee }),
           paymentMethod: "cash_on_pickup",
-          legalAccepted,
+          legalAccepted: true,
+          fulfillmentTiming: fulfillmentSelection.timing,
+          scheduledSlot:
+            fulfillmentSelection.timing === "scheduled"
+              ? fulfillmentSelection.scheduledSlot
+              : undefined,
         }),
       });
 
       const result = await response.json();
 
       if (!response.ok || !result.success) {
+        if (result.code === "DELIVERY_SLOT_UNAVAILABLE") {
+          setFulfillmentSelection(null);
+        }
         throw new Error(result.error || "No se pudo procesar la orden.");
       }
 
       // Persist phone to Clerk for cross-device use
       await savePhoneToClerk(resolvedPickupPhone, true);
+      clearCheckoutDraft();
       clearBasket();
       window.location.href = `/success-click-collect?orderNumber=${orderNumber}`;
     } catch (error: any) {
@@ -753,784 +1172,1112 @@ function BasketPage() {
   };
 
   const selectedStoreTiming = selectedStore ? getServiceTiming(selectedStore) : null;
-  const selectedStoreState = selectedStore ? getStoreOperationalStateLegacy(selectedStore) : null;
+  const selectedStoreSource = selectedStore?.store ?? selectedStore;
+  const selectedStoreState = selectedStore ? getStoreOperationalStateLegacy({
+    ...selectedStoreSource,
+    isOpen: storeServiceTypes?.isOpen ?? selectedStoreSource.isOpen,
+    manualOperationalStatus:
+      storeServiceTypes?.manualOperationalStatus ?? selectedStoreSource.manualOperationalStatus,
+    highDemandMode: storeServiceTypes?.highDemandMode ?? selectedStoreSource.highDemandMode,
+    operatingHours: storeServiceTypes?.operatingHours ?? selectedStoreSource.operatingHours,
+  }) : null;
   const isSelectedStoreClosed = Boolean(selectedStore && selectedStoreState && !selectedStoreState.effectiveIsOpen);
+  const deliveryConfigured = storeServiceTypes?.delivery === true;
+  const deliverySupported =
+    deliveryConfigured &&
+    storeServiceTypes.deliveryAvailability?.available !== false;
+  const pickupSupported = storeServiceTypes?.pickup === true;
+
+  // ── Cambiar dirección de entrega desde la tarjeta “Entrega en” ──
+  // Usa la libreta compartida (AddressSelector) y recalcula cobertura y tarifa
+  // con las mismas APIs que el resto del flujo (/api/delivery-pricing/quote y
+  // /api/nearest-store). La tienda se actualiza cuando corresponde.
+  const applySelectedAddress = async (selected: StoredCustomerAddress) => {
+    setAddressDialogOpen(false);
+    setChangingAddress(true);
+    setCardError("");
+    setCodError("");
+    setPickupError("");
+    try {
+      const hasCoords =
+        typeof selected.latitude === "number" &&
+        typeof selected.longitude === "number";
+      const point = hasCoords
+        ? { latitude: selected.latitude, longitude: selected.longitude }
+        : null;
+      const address = {
+        street: selected.street || selected.formattedAddress,
+        city: selected.city || "",
+        state: selected.state || "",
+        country: selected.country || "México",
+        postalCode: selected.postalCode || "",
+        latitude: point?.latitude,
+        longitude: point?.longitude,
+      };
+
+      setCustomerAddress(address);
+      if (user?.id) {
+        try {
+          localStorage.setItem(customerAddressStorageKey(user.id), JSON.stringify(selected));
+        } catch {}
+      }
+      window.dispatchEvent(new CustomEvent("customerAddressChanged", { detail: selected }));
+
+      if (!point) {
+        // Sin coordenadas: el usuario confirma el punto exacto en el mapa
+        // (mismo camino que una dirección nueva).
+        setSelectedStore(null);
+        setShippingCost(null);
+        setClientSecret(null);
+        setFulfillmentSelection(null);
+        return;
+      }
+
+      const [quoteResponse, storesResponse] = await Promise.all([
+        fetch("/api/delivery-pricing/quote", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            latitude: point.latitude,
+            longitude: point.longitude,
+            storeId: cartStoreId,
+            orderDate: new Date().toISOString(),
+          }),
+        }),
+        fetch("/api/nearest-store", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            latitude: point.latitude,
+            longitude: point.longitude,
+            filterStoreId: cartStoreId,
+          }),
+        }),
+      ]);
+
+      const quoteData = await quoteResponse.json();
+      const storeData = await storesResponse.json();
+      const quote = quoteData?.quote;
+      const store = storeData?.data?.stores?.[0];
+
+      if (!quote?.allowed || quote.finalPrice == null) {
+        setShippingCost(null);
+        setSelectedStore(null);
+        setClientSecret(null);
+        setFulfillmentSelection(null);
+        setCardError(
+          quote?.reason || "Esta ubicación está fuera de nuestras zonas de entrega."
+        );
+        return;
+      }
+
+      setShippingCost(quote.finalPrice);
+      if (store) {
+        setSelectedStore(store);
+        const timing = getServiceTiming(store);
+        try {
+          localStorage.setItem(
+            "clickCollectStore",
+            JSON.stringify({
+              deliveryMethod: "delivery",
+              storeId: store._id || store.storeId,
+              storeName: store.name,
+              storeAddress: `${store.address?.street}, ${store.address?.city}`,
+              storePhone: store.contact?.phone || store.phone || "",
+              estimatedDelivery: timing.label,
+              customerAddress: address,
+              shippingCost: quote.finalPrice,
+              distanceKm: store.distanceKm ?? undefined,
+              serviceTypes: store.serviceTypes,
+              isOpen: store.isOpen ?? true,
+              manualOperationalStatus: store.manualOperationalStatus ?? "auto",
+              highDemandMode:
+                store.highDemandMode ?? store.serviceTypes?.onDemand ?? false,
+            })
+          );
+        } catch {}
+        window.dispatchEvent(new Event("storeSelected"));
+      }
+      setClientSecret(null);
+      setFulfillmentSelection(null);
+    } catch {
+      setCardError("No pudimos actualizar la dirección. Intenta de nuevo.");
+    } finally {
+      setChangingAddress(false);
+    }
+  };
+
+  const totalQuantity = groupedItems.reduce((total, item) => total + item.quantity, 0);
+  const productsSubtotal = groupedItems.reduce(
+    (total, item) => total + (item.customPrice ?? item.product.price ?? 0) * item.quantity,
+    0
+  );
+  const orderTotal = calculateOrderTotal({
+    productsSubtotal,
+    shippingFee: serviceType === "delivery" ? (shippingCost ?? 0) : 0,
+    platformServiceFee,
+  });
+  const hasDeliveryDetails = Boolean(customerAddress && selectedStore && shippingCost !== null);
+  const deliveryStepReady = serviceType === "delivery" && hasDeliveryDetails && !changingAddress;
+  const pickupStepReady = serviceType === "pickup" && Boolean(selectedStore) && !isPickupStoreLoading;
+  const stepReady = serviceType === "delivery" ? deliveryStepReady : pickupStepReady;
+  // Nunca mostrar el paso 3 sin sus datos: si se pierden (p. ej. al cambiar de
+  // dirección), se regresa al paso 2 en lugar de dejar un pago incompleto.
+  const currentStep = !serviceType ? 1 : step === 3 && !stepReady ? 2 : step;
+  const addressLine = customerAddress
+    ? [
+        customerAddress.street || customerAddress.formattedAddress,
+        customerAddress.city,
+        customerAddress.state,
+      ]
+        .filter(Boolean)
+        .join(", ")
+    : "";
+  const pickupStoreName = selectedStore
+    ? cleanDisplayText(
+        selectedStore.summary?.storeName || selectedStore.storeName || selectedStore.name,
+        "Sucursal asignada"
+      )
+    : "";
+  const pickupStoreAddress = selectedStore
+    ? cleanDisplayText(
+        selectedStore.summary?.address || selectedStore.storeAddress,
+        "Dirección no disponible"
+      )
+    : "";
+  const serviceConfigLoaded = storeServiceTypes !== null;
+
+  const clearCheckoutErrors = () => {
+    setCardError("");
+    setCodError("");
+    setPickupError("");
+    setCardPhoneError("");
+    setCodPhoneError("");
+    setPickupPhoneError("");
+  };
+
+  // Elegir servicio desde el carrito. Si el servicio no cambia, conserva el
+  // estado del checkout (dirección, sucursal, costo) para poder editar el
+  // carrito y volver sin perder lo avanzado.
+  const selectService = (next: "delivery" | "pickup") => {
+    if (next === "delivery" && serviceConfigLoaded && !deliveryConfigured) {
+      void refreshStoreAvailability();
+      return;
+    }
+    if (next === "delivery" && deliveryConfigured && !deliverySupported) {
+      void refreshStoreAvailability();
+      return;
+    }
+    if (next === "pickup" && serviceConfigLoaded && !pickupSupported) return;
+
+    if (next !== serviceType) {
+      clearCheckoutErrors();
+      setServiceType(next);
+      setSelectedStore(null);
+      setShippingCost(next === "pickup" ? 0 : null);
+      setClientSecret(null);
+      setFulfillmentSelection(null);
+      setMethod(null);
+      setShowCardPhoneForm(false);
+      setShowCodPhoneForm(false);
+      setShowPickupPhoneForm(false);
+      setEditingPhone(false);
+      setCustomerAddress(
+        next === "pickup" && user?.id
+          ? parseCustomerAddress(localStorage.getItem(customerAddressStorageKey(user.id)))
+          : null
+      );
+    }
+    setStepPreview(null);
+    setStep(2);
+  };
+
+  const retryPickupStore = () => {
+    setPickupStoreError(null);
+    setPickupReloadToken((token) => token + 1);
+  };
+
+  // Al salir del paso de pago se descarta la sesión embebida de Stripe: el
+  // contenedor se desmonta y, al volver a pagar, se monta una sesión nueva
+  // (sin tocar el cobro en sí).
+  const goToStep = (next: 1 | 2 | 3) => {
+    if (next !== 3 && clientSecret) setClientSecret(null);
+    setStepPreview(null);
+    setStep(next);
+  };
 
   return (
-    <div className="min-h-screen bg-gray-50 pt-20 pb-8">
-      <div className="container mx-auto px-4 max-w-7xl">
-        {/* Header */}
-        <div className="mb-6">
-          <h1 className="text-2xl md:text-3xl font-bold text-gray-900">
-            Tu Carrito
-          </h1>
-          <p className="text-gray-600 mt-1">
-            {groupedItems.reduce((total, item) => total + item.quantity, 0)} {groupedItems.reduce((total, item) => total + item.quantity, 0) === 1 ? 'producto' : 'productos'}
-          </p>
-        </div>
-
-        <div className="flex flex-col lg:flex-row gap-6">
-          {/* Lista de productos */}
-          <div className="flex-1 space-y-3">
-            {groupedItems?.map((item, index) => (
-              <div
-                key={`${item.product._id}-${index}`}
-                className="bg-white rounded-lg shadow-sm border border-gray-200 p-4 hover:shadow-md transition-shadow"
-              >
-                <div className="flex gap-4">
-                  {/* Imagen del producto */}
-                  <div
-                    className="w-20 h-20 md:w-24 md:h-24 flex-shrink-0 cursor-pointer"
-                    onClick={() => router.push(`/product/${item.product.slug?.current}`)}
-                  >
-                    {item.product.image && (
-                      <Image
-                        src={imageUrl(item.product.image).url()}
-                        alt={item.product.name ?? "Product image"}
-                        width={96}
-                        height={96}
-                        className="rounded-lg object-cover w-full h-full"
-                      />
-                    )}
-                  </div>
-
-                  {/* Info del producto */}
-                  <div className="flex-1 min-w-0">
-                    <h2
-                      className="text-base md:text-lg font-semibold text-gray-900 cursor-pointer hover:text-blue-600 transition-colors line-clamp-2"
-                      onClick={() => router.push(`/product/${item.product.slug?.current}`)}
-                    >
-                      {item.product.name}
-                    </h2>
-                    <p className="text-lg md:text-xl font-bold text-gray-900 mt-1">
-                      ${((item.product.price ?? 0) * item.quantity).toFixed(2)}
-                    </p>
-                    <p className="text-sm text-gray-500">
-                      ${(item.product.price ?? 0).toFixed(2)} c/u
-                    </p>
-                  </div>
-
-                  {/* Controles de cantidad */}
-                  <div className="flex flex-col items-end justify-between">
-                    <button
-                      onClick={() => useBasketStore.getState().removeItem(item.product._id)}
-                      className="text-gray-400 hover:text-red-600 transition-colors p-1"
-                      aria-label="Eliminar producto"
-                    >
-                      <X className="w-5 h-5" />
-                    </button>
-                    
-                    <div className="flex items-center bg-gray-100 rounded-lg">
+    <div className="min-h-screen bg-gray-50 pb-8 pt-4 sm:pt-6">
+      <div className="mx-auto w-full max-w-3xl px-4">
+        {/* Encabezado + paso actual. Con el Checkout de Stripe montado sobra:
+            Stripe ya muestra su propio resumen. */}
+        {!clientSecret && (
+        <div className="mb-5 flex items-start justify-between gap-3">
+          <div>
+            <p className="text-[11px] font-black uppercase tracking-[0.22em] text-[#EB1902]">
+              Checkout
+            </p>
+            <h1 className="mt-1 text-2xl font-black text-[#09193B] md:text-3xl">
+              {currentStep === 1 ? "Tu carrito" : currentStep === 2 ? "Entrega o retiro" : "Pago"}
+            </h1>
+          </div>
+          <div
+            ref={stepsRef}
+            className="mt-1 flex min-w-0 flex-1 items-center justify-end gap-2.5"
+          >
+            {([1, 2, 3] as const).map((item) => {
+              const isActive = currentStep === item;
+              const isDone = currentStep > item;
+              const isOpen = stepPreview === item;
+              const toggle = () => {
+                if (!isDone) return;
+                setStepPreview((previous) => (previous === item ? null : item));
+              };
+              return (
+                <div key={item} className="flex min-w-0 items-center">
+                  {isOpen ? (
+                    <div className="flex h-10 shrink-0 overflow-hidden">
                       <button
+                        type="button"
+                        onClick={toggle}
+                        aria-expanded="true"
+                        aria-label={`Ocultar paso ${item}`}
+                        className="relative flex w-10 items-center justify-center bg-[#09193B]"
+                      >
+                        <span className="absolute inset-0 bg-black/45" />
+                        <span className="relative text-sm font-black text-white">{item}</span>
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => {
-                          if (item.quantity > 1) {
-                            useBasketStore.getState().removeItem(item.product._id);
-                          }
+                          setStepPreview(null);
+                          goToStep(item);
                         }}
-                        className="px-3 py-2 text-gray-700 hover:text-gray-900 font-semibold"
+                        aria-label={`Editar paso ${item}`}
+                        className="relative flex w-9 items-center justify-center border-l border-white/25 bg-[#EB1902] transition hover:bg-[#c11300]"
                       >
-                        -
+                        <span className="absolute inset-0 bg-black/25" />
+                        <Pencil className="relative h-4 w-4 text-white" />
                       </button>
-                      <span className="px-4 py-2 font-semibold text-gray-900 min-w-[2rem] text-center">
-                        {item.quantity}
-                      </span>
-                      <button
-                        onClick={() => useBasketStore.getState().addItem(item)}
-                        className="px-3 py-2 text-gray-700 hover:text-gray-900 font-semibold"
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={toggle}
+                      disabled={!isDone}
+                      aria-expanded="false"
+                      aria-label={isDone ? `Ver paso ${item}` : `Paso ${item}`}
+                      className={`h-10 w-10 shrink-0 text-sm font-black transition ${
+                        isActive
+                          ? "bg-[#EB1902] text-white"
+                          : isDone
+                            ? "bg-[#09193B] text-white hover:bg-[#132a5e]"
+                            : "cursor-default bg-gray-200 text-gray-400"
+                      }`}
+                    >
+                      {item}
+                    </button>
+                  )}
+
+                  {/* Artículos o dirección a la derecha del número del paso */}
+                  <div
+                    className={`grid transition-[grid-template-columns] duration-300 ease-out ${
+                      isOpen ? "grid-cols-[1fr]" : "grid-cols-[0fr]"
+                    }`}
+                  >
+                    <div className="overflow-hidden">
+                      <div
+                        className={`flex items-center gap-1.5 pl-2.5 transition-opacity duration-200 ${
+                          isOpen ? "opacity-100" : "opacity-0"
+                        }`}
                       >
-                        +
-                      </button>
+                        {item === 1 ? (
+                          groupedItems.map((article, index) => (
+                            <div
+                              key={`${article.product._id}-${index}`}
+                              className="relative h-9 w-9 shrink-0 overflow-hidden bg-gray-100"
+                              title={article.product.name ?? "Artículo"}
+                            >
+                              {article.product.image && (
+                                <Image
+                                  src={imageUrl(article.product.image).url()}
+                                  alt={article.product.name ?? "Artículo"}
+                                  width={36}
+                                  height={36}
+                                  className="h-full w-full object-cover"
+                                />
+                              )}
+                              <span className="absolute inset-0 bg-black/45" />
+                              <span className="absolute inset-0 flex items-center justify-center text-[11px] font-black text-white">
+                                {article.quantity}
+                              </span>
+                            </div>
+                          ))
+                        ) : (
+                          <span className="max-w-[26vw] truncate text-[11px] font-bold text-[#09193B]">
+                            {serviceType === "delivery"
+                              ? addressLine || "Dirección"
+                              : pickupStoreName || "Sucursal"}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
+        </div>
+        )}
 
-          {/* Sidebar de resumen */}
-          <div className="w-full lg:w-[420px] xl:w-[480px] lg:sticky lg:top-24 h-fit">
-            <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-4 sm:p-5 md:p-6">
-              <h3 className="text-xl font-bold text-gray-900 mb-4">Resumen de Compra</h3>              
+        {/* ── PASO 1 · CARRITO ─────────────────────────────────────────── */}
+        {currentStep === 1 && (
+          <>
+            <div
+              ref={cartListRef}
+              className={`space-y-3 lg:pb-0 ${needsCartBarSpace ? "pb-32" : "pb-0"}`}
+            >
+              {groupedItems.map((item, index) => (
+                <div
+                  key={`${item.product._id}-${index}`}
+                  className="border-2 border-gray-200 bg-white p-4 transition-colors hover:border-gray-300"
+                >
+                  <div className="flex gap-4">
+                    <div
+                      className="h-20 w-20 flex-shrink-0 cursor-pointer md:h-24 md:w-24"
+                      onClick={() => router.push(`/product/${item.product.slug?.current}`)}
+                    >
+                      {item.product.image && (
+                        <Image
+                          src={imageUrl(item.product.image).url()}
+                          alt={item.product.name ?? "Product image"}
+                          width={96}
+                          height={96}
+                          className="h-full w-full object-cover"
+                        />
+                      )}
+                    </div>
 
-              {isSignedIn ? (
-                <div className="space-y-4 mt-6">
-                  {/* Paso 1: Tipo de servicio */}
-                  <div>
-                    <h4 className="font-semibold text-gray-900 mb-3 flex items-center gap-2">
-                      <span className="w-6 h-6 bg-[#eb1901] text-white rounded-full flex items-center justify-center text-sm">1</span>
-                      Servicio
-                    </h4>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        onClick={() => {
-                          setServiceType('delivery');
-                          setShippingCost(null);
-                          setSelectedStore(null);
-                          setCustomerAddress(null);
-                          setClientSecret(null);
-                          setShowCardPhoneForm(false);
-                        }}
-                        className={`p-3 rounded-lg border-2 transition-all ${
-                          serviceType === 'delivery'
-                            ? 'border-rose-600 bg-rose-50'
-                            : 'border-gray-200 hover:border-gray-300'
-                        }`}
+                    <div className="min-w-0 flex-1">
+                      <h2
+                        className="line-clamp-2 cursor-pointer text-base font-semibold text-gray-900 transition-colors hover:text-[#EB1902] md:text-lg"
+                        onClick={() => router.push(`/product/${item.product.slug?.current}`)}
                       >
-                        <Truck className={`w-6 h-6 mx-auto mb-1 ${serviceType === 'delivery' ? 'text-rose-600' : 'text-gray-400'}`} />
-                        <span className={`text-sm font-medium ${serviceType === 'delivery' ? 'text-rose-600' : 'text-gray-600'}`}>
-                          A Domicilio
-                        </span>
-                      </button>
+                        {item.product.name}
+                      </h2>
+                      <p className="mt-1 text-lg font-bold text-gray-900 md:text-xl">
+                        ${((item.product.price ?? 0) * item.quantity).toFixed(2)}
+                      </p>
+                      <p className="text-sm text-gray-500">
+                        ${(item.product.price ?? 0).toFixed(2)} c/u
+                      </p>
+                    </div>
+
+                    <div className="flex flex-col items-end justify-between">
                       <button
-                        onClick={() => {
-                          setServiceType('pickup');
-                          setShippingCost(0);
-                          setSelectedStore(null);
-                          setCustomerAddress(null);
-                          setClientSecret(null);
-                          setShowCardPhoneForm(false);
-                        }}
-                        className={`p-3 rounded-lg border-2 transition-all ${
-                          serviceType === 'pickup'
-                            ? 'border-rose-600 bg-rose-50'
-                            : 'border-gray-200 hover:border-gray-300'
-                        }`}
+                        onClick={() => useBasketStore.getState().removeItem(item.product._id)}
+                        className="p-1 text-gray-400 transition-colors hover:text-red-600"
+                        aria-label="Eliminar producto"
                       >
-                        <Store className={`w-6 h-6 mx-auto mb-1 ${serviceType === 'pickup' ? 'text-rose-600' : 'text-gray-400'}`} />
-                        <span className={`text-sm font-medium ${serviceType === 'pickup' ? 'text-rose-600' : 'text-gray-600'}`}>
-                          Retiro en local
-                        </span>
+                        <X className="h-5 w-5" />
                       </button>
+
+                      <div className="flex items-center border-2 border-gray-200 bg-gray-50">
+                        <button
+                          onClick={() => {
+                            if (item.quantity > 1) {
+                              useBasketStore.getState().removeItem(item.product._id);
+                            }
+                          }}
+                          className="px-3 py-2 font-semibold text-gray-700 hover:text-gray-900"
+                        >
+                          -
+                        </button>
+                        <span className="min-w-[2rem] px-4 py-2 text-center font-semibold text-gray-900">
+                          {item.quantity}
+                        </span>
+                        <button
+                          onClick={() => useBasketStore.getState().addItem(item)}
+                          className="px-3 py-2 font-semibold text-gray-700 hover:text-gray-900"
+                        >
+                          +
+                        </button>
+                      </div>
                     </div>
                   </div>
+                </div>
+              ))}
 
-                  {/* Paso 2: Información de entrega (solo para delivery) */}
-                  {serviceType === 'delivery' && !selectedStore && (
-                    <div className="space-y-3">
-                      <h4 className="font-semibold text-gray-900 flex items-center gap-2">
-                        <span className="w-6 h-6 bg-[#eb1901] text-white rounded-full flex items-center justify-center text-sm">2</span>
-                        Ubicación o Dirección 
-                      </h4>
-                      <div className="border-2 border-rose-200 rounded-lg bg-white p-4 md:p-6">
-                        <ModernDeliveryFlow
-                          onComplete={(data) => {
-                            
-                            setCustomerAddress(data.customerAddress);
-                            setSelectedStore(data.selectedStore);
-                            setShippingCost(data.shippingCost);
-                            setClientSecret(null);
-                            
-                            const timing = getServiceTiming(data.selectedStore);
-                            const payload = {
-                              deliveryMethod: 'delivery',
-                              storeId: data.selectedStore._id,
-                              storeName: data.selectedStore.name,
-                              storeAddress: `${data.selectedStore.address.street}, ${data.selectedStore.address.city}`,
-                              storePhone: data.selectedStore.phone || '',
-                              estimatedDelivery: timing.label,
-                              customerAddress: data.customerAddress,
-                              shippingCost: data.shippingCost,
-                              distanceKm: data.distanceKm,
-                              serviceTypes: data.selectedStore.serviceTypes,
-                              isOpen: data.selectedStore.isOpen ?? true,
-                              manualOperationalStatus: data.selectedStore.manualOperationalStatus ?? "auto",
-                              highDemandMode:
-                                data.selectedStore.highDemandMode ?? data.selectedStore.serviceTypes?.onDemand ?? false,
-                            };
-                            
-                            localStorage.setItem('clickCollectStore', JSON.stringify(payload));
-                            window.dispatchEvent(new Event('storeSelected'));
-                            
-                          }}
-                          filterStoreId={cartStoreId}
-                        />
-                      </div>
-                    </div>
-                  )}
+              {serviceConfigLoaded && !deliveryConfigured && !pickupSupported && (
+                <p className="border-2 border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-800">
+                  Esta tienda no tiene modalidades de servicio activas en este momento.
+                </p>
+              )}
+            </div>
 
-                  {/* Paso 2 alternativo: Selección de tienda para pickup */}
-                  {serviceType === 'pickup' && !selectedStore && (
-                    <div className="space-y-3">
-                      <h4 className="font-semibold text-gray-900 flex items-center gap-2">
-                        <span className="w-6 h-6 bg-[#eb1901] text-white rounded-full flex items-center justify-center text-sm">2</span>
-                        Tu sucursal de retiro
-                      </h4>
-                      <div className="border border-rose-200 rounded-lg bg-white p-4">
-                        <p className="hidden">
-                          🏪 Selecciona donde recogerás tu pedido
-                        </p>
-                        <p className="hidden">
-                          Tu pedido se retira directamente en sucursal
-                        </p>
-                        <p className="hidden">
-                          No necesitamos tu ubicación. Estamos usando la tienda de tus productos para mostrarte dónde pasar por el pedido.
-                        </p>
-                        <div className="py-6 flex flex-col items-center justify-center gap-3 text-center">
-                          <Loader2 className="w-7 h-7 animate-spin text-[#eb1902]" />
-                          <p className="text-sm font-medium text-gray-700">Cargando sucursal de retiro...</p>
-                        </div>
-                        {false && <SafeLocationBasedStoreSelector
-                          onStoreSelected={async (storeData: any) => {
-                            setSelectedStore(storeData);
-                            
-                            const payload: any = {
-                              deliveryMethod: 'pickup',
-                              storeId: storeData.store._id,
-                              storeName: storeData.summary.storeName,
-                              storeAddress: storeData.summary.address,
-                              storePhone: storeData.summary.phone,
-                              estimatedDelivery: storeData.summary.estimatedDelivery,
-                              shippingCost: 0,
-                            };
-                            
-                            localStorage.setItem('clickCollectStore', JSON.stringify(payload));
-                            window.dispatchEvent(new Event('storeSelected'));
-                            setShippingCost(0);
-                          }}
-                          onAddressChange={() => {}}
-                          apiKey={process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY || ''}
-                          filterStoreId={cartStoreId}
-                        />}
-                              
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Paso 3: Método de pago */}
-                  {serviceType && selectedStore && (
-                    <div className="space-y-3">
-                      <h4 className="font-semibold text-gray-900 flex items-center gap-2">
-                        <span className="w-6 h-6 bg-[#eb1902] text-white rounded-full flex items-center justify-center text-sm">{serviceType === 'pickup' ? '2' : '3'}</span>
-                        {serviceType === 'pickup' ? 'Confirma tu retiro' : 'Método de pago'}
-                      </h4>
-                      
-                      {/* Resumen de entrega para delivery */}
-                      {serviceType === 'delivery' && customerAddress && (
-                        <div className="mb-4 p-4 border border-rose-200 rounded-lg">
-                          <div className="flex items-start gap-2">
-                            <CheckCircle className="w-5 h-5 text-[#70E000] flex-shrink-0 mt-0.5" />
-                            <div className="flex-1">
-                              <p className="text-sm font-semibold text-[#000]">Todo listo</p>
-                              <p className="text-sm mt-1">
-                                {customerAddress.street}, {customerAddress.city}
-                              </p>
-                              <p className="text-sm text-gray-600 mt-1">
-                                Tiempo estimado: {selectedStoreTiming?.label}
-                              </p>
-                              {selectedStoreState?.highDemandMode && (
-                                <p className="text-sm text-amber-700 font-medium mt-1">
-                                  Alta Demanda activa: el restaurante tiene alta demanda y tu pedido puede tardar un poco mas.
-                                </p>
-                              )}
-                              {isSelectedStoreClosed && (
-                                <p className="text-sm text-red-700 font-semibold mt-2">
-                                  Tienda cerrada: esta sucursal no esta aceptando pedidos nuevos en este momento.
-                                </p>
-                              )}
-                              <br/>
-                              <span className="text-sm font-semibold  mt-1">Subtotal ({groupedItems.reduce((total, item) => total + item.quantity, 0)} {groupedItems.reduce((total, item) => total + item.quantity, 0) === 1 ? 'producto' : 'productos'})</span>
-                              <span className="text-sm font-semibold  mt-1"> ${useBasketStore.getState().getTotalPrice().toFixed(2)}</span>
-                              {shippingCost !== null && (
-                                <p className="text-sm font-semibold  mt-1">
-                                  Costo de envío: ${shippingCost} MXN
-                                </p>
-                              )}
-                             <br />
-                              <div className="flex items-baseline justify-between pt-3 border-t-2 border-rose-200">
-                                <span className="text-sm font-semibold text-gray-700">Total:</span>
-                                <span className="text-2xl font-bold text-[#000]">
-                                  ${(useBasketStore.getState().getTotalPrice() + (shippingCost ?? 0)).toFixed(2).split('.')[0]}
-                                  <span className="text-sm">.{(useBasketStore.getState().getTotalPrice() + (shippingCost ?? 0)).toFixed(2).split('.')[1]}</span>
-                                </span>
-                              </div>
-
-                            </div>
-                          </div>
-                        </div>
-                      )}
-
-                      {serviceType === 'pickup' && (
-                        <div className="mb-4 p-4 border border-rose-200 rounded-lg bg-white">
-                          <div className="flex items-start gap-2">
-                            <CheckCircle className="w-5 h-5 text-[#70E000] flex-shrink-0 mt-0.5" />
-                            <div className="flex-1">
-                              <p className="text-sm font-semibold text-[#000]">Todo listo para recoger</p>
-                              <p className="text-sm mt-1">{cleanDisplayText(selectedStore.summary?.storeName || selectedStore.storeName, 'Sucursal asignada')}</p>
-                              <p className="text-sm text-gray-600 mt-1 flex items-start gap-2">
-                                <MapPin className="w-4 h-4 flex-shrink-0 mt-0.5 text-[#eb1902]" />
-                                <span>{cleanDisplayText(selectedStore.summary?.address || selectedStore.storeAddress, 'Direccion no disponible')}</span>
-                              </p>
-                              <p className="text-sm text-gray-600 mt-1">
-                                Telefono: {cleanDisplayText(selectedStore.summary?.phone || selectedStore.storePhone, 'No disponible')}
-                              </p>
-                              <p className="text-sm text-gray-600 mt-1">
-                                Estara listo aproximadamente en {selectedStoreTiming?.label}.
-                              </p>
-                              {selectedStoreState?.highDemandMode && (
-                                <p className="text-sm text-amber-700 font-medium mt-1">
-                                  Alta Demanda activa: el restaurante tiene alta demanda y puede tardar un poco mas.
-                                </p>
-                              )}
-                              {isSelectedStoreClosed && (
-                                <p className="text-sm text-red-700 font-semibold mt-2">
-                                  Tienda cerrada: esta sucursal no esta disponible para retiro en este momento.
-                                </p>
-                              )}
-                              <p className="text-sm text-gray-600 mt-1">
-                                {clientSecret 
-                                  ? "Pagarás en línea de forma segura con tu tarjeta."
-                                  : "Puedes pagar en línea con tarjeta o al recoger en sucursal."
-                                }
-                              </p>
-                              <div className="flex items-baseline justify-between pt-3 border-t-2 border-rose-200 mt-3">
-                                <span className="text-sm font-semibold text-gray-700">Total:</span>
-                                <span className="text-2xl font-bold text-[#000]">
-                                  ${useBasketStore.getState().getTotalPrice().toFixed(2).split('.')[0]}
-                                  <span className="text-sm">.{useBasketStore.getState().getTotalPrice().toFixed(2).split('.')[1]}</span>
-                                </span>
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      )}
-
-                      {serviceType === 'delivery' && !clientSecret && (
-                        <label className="block rounded-xl border border-gray-200 bg-white p-4">
-                          <span className="block text-sm font-semibold text-gray-900">Instrucciones para la entrega (opcional)</span>
-                          <span className="mt-1 block text-xs text-gray-500">Privada, condominio, edificio, acceso, referencias o indicaciones para encontrarte.</span>
-                          <textarea
-                            value={deliveryNotes}
-                            onChange={(event) => setDeliveryNotes(event.target.value.slice(0, 500))}
-                            maxLength={500}
-                            rows={3}
-                            placeholder="Ej. Privada Los Olivos, casa 12. Marcar al llegar; caseta por la entrada norte."
-                            className="mt-3 w-full resize-none rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-900 outline-none focus:border-[#eb1902] focus:ring-2 focus:ring-[#eb1902]/20"
-                          />
-                        </label>
-                      )}
-
-                      {!clientSecret && (
-                        <label className="flex items-start gap-3 rounded-xl border border-gray-200 bg-white p-4 text-sm text-gray-700">
-                          <input
-                            type="checkbox"
-                            checked={legalAccepted}
-                            onChange={(event) => setLegalAccepted(event.target.checked)}
-                            className="mt-0.5 h-4 w-4 accent-[#eb1902]"
-                          />
-                          <span>
-                            Confirmo que revisé y acepto los <Link className="underline" href="/legal/terminos-clientes" target="_blank">Términos</Link>, el <Link className="underline" href="/legal/privacidad" target="_blank">Aviso de Privacidad</Link> y la <Link className="underline" href="/legal/cancelaciones-reembolsos" target="_blank">Política de Cancelaciones</Link>.
+            {/* CTAs de servicio: barra fija inferior, ligeramente elevada del
+                borde para no quedar pegada al home indicator. */}
+            <div className="fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+0.75rem)] z-40 border-t-2 border-gray-200 bg-white px-4 pb-3 pt-3 lg:static lg:mt-4 lg:border-0 lg:bg-transparent lg:p-0">
+              <div className="mx-auto max-w-3xl">
+                {isSignedIn ? (
+                  <>
+                  <div className="grid grid-cols-1 gap-2.5">
+                    <button
+                      type="button"
+                      disabled={serviceConfigLoaded && !deliveryConfigured}
+                      aria-busy={refreshingAvailability || undefined}
+                      onClick={() => selectService("delivery")}
+                      className={`flex items-center justify-center gap-2.5 px-4 py-3.5 transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                        deliveryConfigured && !deliverySupported
+                          ? "bg-gray-200 text-gray-500 hover:bg-gray-300"
+                          : "bg-[#09193B] text-white hover:bg-[#0d2352]"
+                      }`}
+                    >
+                      <MotoIcon className="h-[18px] w-[18px] shrink-0" />
+                      <span className="flex flex-col items-start leading-tight">
+                        <span className="text-sm font-black uppercase tracking-wide">
+                          A domicilio
+                        </span>
+                        {deliveryConfigured && !deliverySupported && (
+                          <span className="flex items-center gap-1 text-[10px] font-semibold normal-case tracking-normal text-gray-600">
+                            <RefreshCw
+                              className={`h-3 w-3 shrink-0 ${refreshingAvailability ? "animate-spin" : ""}`}
+                            />
+                            {refreshingAvailability ? "Buscando…" : "Sin repartidores"}
                           </span>
-                        </label>
-                      )}
-                       
-                      {isSelectedStoreClosed ? (
-                        <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
-                          <span className="font-semibold block mb-1">Tienda no disponible</span>
-                          La tienda seleccionada esta cerrada temporalmente. Cambia de servicio o espera a que vuelva a abrir para continuar.
-                        </div>
-                      ) : clientSecret ? (
-                        <div className="space-y-3">
-                          <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-sm text-rose-800">
-                            <span className="font-semibold block mb-1">Pago seguro con tarjeta:</span>
-                            Completa los detalles de tu tarjeta a continuación para finalizar tu pedido.
-                          </div>
-                          
-                          {/* Contenedor de Stripe Embedded Checkout */}
-                          <div ref={stripeContainerRef} id="stripe-checkout-container" className="mt-4 bg-white rounded-xl w-full min-h-[400px] -mx-1 sm:mx-0"></div>
+                        )}
+                      </span>
+                    </button>
 
+                    <button
+                      type="button"
+                      disabled={serviceConfigLoaded && !pickupSupported}
+                      onClick={() => selectService("pickup")}
+                      className="flex items-center justify-center gap-2.5 bg-[#EB1902] px-4 py-3.5 text-white transition-colors hover:bg-[#c11300] disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <Store className="h-[18px] w-[18px] shrink-0" />
+                      <span className="text-sm font-black uppercase tracking-wide">
+                        Retiro en local
+                      </span>
+                    </button>
+                  </div>
+                  </>
+                ) : isHydrated ? (
+                  <SignInButton mode="modal">
+                    <button className="w-full bg-[#EB1902] px-4 py-3.5 text-sm font-black uppercase tracking-wide text-white transition-colors hover:bg-[#c11300]">
+                      Inicia sesión para continuar
+                    </button>
+                  </SignInButton>
+                ) : null}
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* ── PASO 2 · ENTREGA O RETIRO ────────────────────────────────── */}
+        {currentStep === 2 && serviceType && (
+          <div className="space-y-3 pb-24 lg:pb-0">
+            {/* Resumen compacto y editable del carrito */}
+            <div className="flex items-center justify-between gap-3 border-2 border-[#09193B] bg-white px-4 py-3">
+              <p className="min-w-0 truncate text-sm font-bold text-[#09193B]">
+                {totalQuantity} {totalQuantity === 1 ? "producto" : "productos"} · $
+                {productsSubtotal.toFixed(2)}
+              </p>
+              <button
+                type="button"
+                onClick={() => goToStep(1)}
+                className="shrink-0 text-xs font-black uppercase tracking-wide text-[#EB1902] underline underline-offset-4"
+              >
+                Editar carrito
+              </button>
+            </div>
+
+            {serviceType === "delivery" ? (
+              hasDeliveryDetails ? (
+                <div className="border-2 border-gray-200 bg-white p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex min-w-0 items-start gap-3">
+                      <MapPin className="mt-0.5 h-5 w-5 shrink-0 text-[#EB1902]" />
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-black uppercase tracking-wide text-gray-500">
+                          Entrega en
+                        </p>
+                        <p className="break-words text-sm font-bold text-[#09193B]">
+                          {addressLine || "Dirección"}
+                        </p>
+                        <p className="mt-1 text-xs text-gray-600">
+                          Envío {shippingCost === 0 ? "gratis" : `$${(shippingCost ?? 0).toFixed(2)} MXN`}
+                          {selectedStoreTiming?.label ? ` · ${selectedStoreTiming.label}` : ""}
+                        </p>
+                        {selectedStoreState?.highDemandMode && (
+                          <p className="mt-1 text-xs font-medium text-amber-700">
+                            Alta demanda activa: tu pedido puede tardar un poco más.
+                          </p>
+                        )}
+                        {isSelectedStoreClosed && (
+                          <p className="mt-1 text-xs font-semibold text-red-700">
+                            Tienda cerrada: esta sucursal no está aceptando pedidos nuevos.
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setAddressDialogOpen(true)}
+                      disabled={changingAddress}
+                      className="shrink-0 border-2 border-gray-200 px-3 py-1.5 text-xs font-black uppercase tracking-wide text-[#09193B] transition hover:bg-gray-50 disabled:opacity-50"
+                    >
+                      {changingAddress ? "Actualizando…" : "Cambiar"}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <ModernDeliveryFlow
+                    userId={user!.id}
+                    onComplete={(data) => {
+                      setAddressDialogOpen(false);
+
+                      setCustomerAddress(data.customerAddress);
+                      setSelectedStore(data.selectedStore);
+                      setShippingCost(data.shippingCost);
+                      setClientSecret(null);
+
+                      const timing = getServiceTiming(data.selectedStore);
+                      const payload = {
+                        deliveryMethod: "delivery",
+                        storeId: data.selectedStore._id,
+                        storeName: data.selectedStore.name,
+                        storeAddress: `${data.selectedStore.address.street}, ${data.selectedStore.address.city}`,
+                        storePhone: data.selectedStore.phone || "",
+                        estimatedDelivery: timing.label,
+                        customerAddress: data.customerAddress,
+                        shippingCost: data.shippingCost,
+                        distanceKm: data.distanceKm,
+                        serviceTypes: data.selectedStore.serviceTypes,
+                        isOpen: data.selectedStore.isOpen ?? true,
+                        manualOperationalStatus: data.selectedStore.manualOperationalStatus ?? "auto",
+                        highDemandMode:
+                          data.selectedStore.highDemandMode ??
+                          data.selectedStore.serviceTypes?.onDemand ??
+                          false,
+                      };
+
+                      localStorage.setItem("clickCollectStore", JSON.stringify(payload));
+                      window.dispatchEvent(new Event("storeSelected"));
+                    }}
+                    filterStoreId={cartStoreId}
+                  />
+              )
+            ) : (
+              <div className="border-2 border-gray-200 bg-white p-4">
+                {isPickupStoreLoading && !selectedStore ? (
+                  <div className="flex flex-col items-center justify-center gap-3 py-6 text-center">
+                    <Loader2 className="h-7 w-7 animate-spin text-[#EB1902]" />
+                    <p className="text-sm font-medium text-gray-700">
+                      Cargando sucursal de retiro...
+                    </p>
+                  </div>
+                ) : selectedStore ? (
+                  <div className="flex items-start gap-3">
+                    <Store className="mt-0.5 h-5 w-5 shrink-0 text-[#EB1902]" />
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-black uppercase tracking-wide text-gray-500">
+                        Retiro en
+                      </p>
+                      <p className="text-sm font-bold text-[#09193B]">{pickupStoreName}</p>
+                      <p className="mt-1 break-words text-sm text-gray-600">{pickupStoreAddress}</p>
+                      {(() => {
+                        const phone = cleanDisplayText(
+                          selectedStore.summary?.phone || selectedStore.storePhone
+                        );
+                        return phone ? (
+                          <p className="mt-1 text-sm text-gray-600">Teléfono: {phone}</p>
+                        ) : null;
+                      })()}
+                      <p className="mt-1 text-xs text-gray-600">
+                        Estará listo aproximadamente en {selectedStoreTiming?.label || "unos minutos"}.
+                      </p>
+                      {selectedStoreState?.highDemandMode && (
+                        <p className="mt-1 text-xs font-medium text-amber-700">
+                          Alta demanda activa: puede tardar un poco más.
+                        </p>
+                      )}
+                      {isSelectedStoreClosed && (
+                        <p className="mt-1 text-xs font-semibold text-red-700">
+                          Tienda cerrada: esta sucursal no está disponible para retiro ahora.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-3 text-center">
+                    <p className="text-sm font-semibold text-gray-800">
+                      {pickupStoreError || "No pudimos cargar tu sucursal de retiro."}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={retryPickupStore}
+                      className="inline-flex items-center justify-center gap-2 border-2 border-[#09193B] px-4 py-2 text-xs font-black uppercase tracking-wide text-[#09193B] transition hover:bg-gray-50"
+                    >
+                      <RefreshCw className="h-4 w-4" />
+                      Reintentar
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Solo aparece cuando ya tenemos ubicación/sucursal confirmada. */}
+            {stepReady && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStepPreview(null);
+                  setStep(3);
+                }}
+                className="w-full bg-[#EB1902] px-4 py-4 font-black uppercase tracking-wide text-white transition-colors hover:bg-[#c11300]"
+              >
+                Continuar al pago
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* ── PASO 3 · PAGO ────────────────────────────────────────────── */}
+        {currentStep === 3 && stepReady && serviceType && (
+          <div className="space-y-3 pb-24 lg:pb-0">
+            {/* Sin marco exterior: teléfono, notas y resumen ya son tarjetas
+                propias. Un contenedor alrededor solo duplicaba bordes. */}
+            <div>
+              {clientSecret ? (
+                <div className="space-y-3">
+                  <div
+                    ref={stripeContainerRef}
+                    id="stripe-checkout-container"
+                    className="min-h-[400px] w-full bg-white"
+                  ></div>
+
+                  <button
+                    onClick={() => {
+                      setClientSecret(null);
+                      setShowCardPhoneForm(false);
+                    }}
+                    className="w-full pt-2 text-center text-sm font-semibold text-[#EB1902] underline hover:text-rose-800"
+                  >
+                    Cancelar y volver a métodos de pago
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {method === "card" && (
+                    <div>
+                      {hasPhoneAndConsent && !editingPhone ? (
+                        <div className="flex items-center justify-between border-2 border-emerald-200 bg-emerald-50 px-4 py-3">
+                          <div className="flex items-center gap-3">
+                            <div className="flex h-9 w-9 items-center justify-center bg-emerald-100">
+                              <Phone className="h-4 w-4 text-emerald-700" aria-hidden />
+                            </div>
+                            <div>
+                              <p className="text-xs font-medium text-emerald-700">
+                                WhatsApp confirmado
+                              </p>
+                              <p className="text-sm font-bold tracking-wide text-emerald-900">
+                                +52 {clerkPhone.slice(0, 3)} {clerkPhone.slice(3, 6)}{" "}
+                                {clerkPhone.slice(6)}
+                              </p>
+                            </div>
+                          </div>
                           <button
+                            type="button"
                             onClick={() => {
-                              setClientSecret(null);
-                              setShowCardPhoneForm(false);
+                              setEditingPhone(true);
+                              setCardPhone(clerkPhone);
+                              setCardWhatsappConsent(false);
+                              setCardPhoneError("");
                             }}
-                            className="w-full text-center text-sm font-semibold text-[#eb1902] hover:text-rose-800 underline pt-2"
+                            className="text-xs font-semibold text-emerald-600 underline underline-offset-2 transition-colors hover:text-emerald-800"
                           >
-                            Cancelar y volver a métodos de pago
+                            Cambiar
                           </button>
                         </div>
                       ) : (
-                        <div className="space-y-3">
+                        <div className="space-y-3 border-2 border-gray-200 bg-white p-4">
+                          <PhoneHeading>
+                            {editingPhone
+                              ? "Actualiza tu número de WhatsApp"
+                              : "Teléfono de WhatsApp"}
+                          </PhoneHeading>
 
-                          {/* ── TARJETA ── */}
-                          {hasPhoneAndConsent && !editingPhone ? (
-                            /* Usuario ya tiene teléfono guardado: mostrar pastilla y proceder directo */
-                            <div className="space-y-2">
-                              <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3">
-                                <div className="flex items-center gap-3">
-                                  <div className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-100 text-lg">
-                                    📱
-                                  </div>
-                                  <div>
-                                    <p className="text-xs font-medium text-emerald-700">WhatsApp confirmado</p>
-                                    <p className="text-sm font-bold text-emerald-900 tracking-wide">
-                                      +52 {clerkPhone.slice(0, 3)} {clerkPhone.slice(3, 6)} {clerkPhone.slice(6)}
-                                    </p>
-                                  </div>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingPhone(true);
-                                    setCardPhone(clerkPhone);
-                                    setCardWhatsappConsent(false);
-                                    setCardPhoneError("");
-                                  }}
-                                  className="text-xs font-semibold text-emerald-600 hover:text-emerald-800 underline underline-offset-2 transition-colors"
-                                >
-                                  Cambiar
-                                </button>
-                              </div>
-                              {cardPhoneError && (
-                                <p className="text-xs text-[#eb1902] font-medium">{cardPhoneError}</p>
-                              )}
-                              <button
-                                onClick={() => handleCheckout(clerkPhone)}
-                                disabled={isLoading}
-                                className="w-full bg-[#eb1902] text-white px-4 py-3.5 rounded-xl hover:bg-[#c11300] disabled:bg-gray-300 disabled:cursor-not-allowed flex items-center justify-center gap-2.5 transition-colors font-semibold shadow-sm"
-                              >
-                                <CreditCard className="w-5 h-5" />
-                                {isLoading ? "Procesando..." : "Pagar con tarjeta"}
-                              </button>
-                            </div>
-                          ) : showCardPhoneForm || editingPhone ? (
-                            /* Formulario de captura/edición de teléfono */
-                            <div className="space-y-3 rounded-xl border-2 border-[#eb1902] bg-white p-4 shadow-sm">
-                              <div className="flex items-center gap-2">
-                                <p className="text-sm font-semibold text-gray-800">
-                                  {editingPhone ? "Actualiza tu número de WhatsApp" : "Número para notificaciones de WhatsApp"}
-                                </p>
-                              </div>
+                          <PhoneField
+                            value={cardPhone}
+                            placeholder="1234567890"
+                            onChange={(value) => {
+                              setCardPhone(value);
+                              if (cardPhoneError) setCardPhoneError("");
+                            }}
+                            onClear={() => {
+                              setCardPhone("");
+                              setCardPhoneError("");
+                            }}
+                            disabled={isLoading}
+                          />
+                          {cardPhoneError && (
+                            <CheckoutError>{cardPhoneError}</CheckoutError>
+                          )}
 
-                              <div className="flex items-center gap-2 rounded-lg border-2 border-gray-200 bg-gray-50 px-3 py-2.5 focus-within:border-[#eb1902] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#eb1902]/20 transition-all">
-                                <span className="text-sm font-semibold text-gray-600 whitespace-nowrap select-none">🇲🇽 +52</span>
-                                <div className="w-px h-4 bg-gray-300 mx-1" />
-                                <input
-                                  type="tel"
-                                  inputMode="numeric"
-                                  autoComplete="tel-national"
-                                  maxLength={10}
-                                  placeholder="1234567890"
-                                  value={cardPhone}
-                                  onChange={(e) => {
-                                    setCardPhone(e.target.value.replace(/\D/g, "").slice(0, 10));
-                                    if (cardPhoneError) setCardPhoneError("");
-                                  }}
-                                  disabled={isLoading}
-                                  className="flex-1 bg-transparent text-sm font-medium text-gray-900 placeholder:text-gray-400 focus:outline-none disabled:opacity-50"
-                                />
-                                {cardPhone.replace(/\D/g, "").length > 0 && (
-                                  <button
-                                    type="button"
-                                    onClick={() => { setCardPhone(""); setCardPhoneError(""); }}
-                                    className="ml-1 text-gray-400 hover:text-gray-600 transition-colors"
-                                    aria-label="Limpiar"
-                                  >
-                                    <X className="w-4 h-4" />
-                                  </button>
-                                )}
-                              </div>
+                          <label className="group flex cursor-pointer items-start gap-2.5">
+                            <input
+                              type="checkbox"
+                              checked={cardWhatsappConsent}
+                              onChange={(e) => {
+                                setCardWhatsappConsent(e.target.checked);
+                                if (cardPhoneError) setCardPhoneError("");
+                              }}
+                              className="mt-0.5 h-4 w-4 cursor-pointer accent-[#EB1902]"
+                            />
+                            <span className="text-xs leading-relaxed text-gray-600 transition-colors group-hover:text-gray-800">
+                              Acepto recibir notificaciones de mi pedido por WhatsApp al número
+                              indicado
+                            </span>
+                          </label>
 
-                              <label className="flex items-start gap-2.5 cursor-pointer group">
-                                <input
-                                  type="checkbox"
-                                  checked={cardWhatsappConsent}
-                                  onChange={(e) => {
-                                    setCardWhatsappConsent(e.target.checked);
-                                    if (cardPhoneError) setCardPhoneError("");
-                                  }}
-                                  className="mt-0.5 h-4 w-4 accent-[#eb1902] cursor-pointer"
-                                />
-                                <span className="text-xs text-gray-600 leading-relaxed group-hover:text-gray-800 transition-colors">
-                                  Acepto recibir notificaciones de mi pedido por WhatsApp al número indicado
-                                </span>
-                              </label>
-
-                              {cardPhoneError && (
-                                <div className="flex items-center gap-1.5 text-xs text-[#eb1902] font-medium">
-                                  <span>⚠</span> {cardPhoneError}
-                                </div>
-                              )}
-
-                              <div className="flex gap-2 pt-1">
-                                {editingPhone && (
-                                  <button
-                                    type="button"
-                                    onClick={() => { setEditingPhone(false); setCardPhoneError(""); }}
-                                    disabled={isLoading}
-                                    className="flex-1 border-2 border-gray-200 text-gray-600 px-4 py-2.5 rounded-xl hover:border-gray-300 hover:text-gray-800 transition-colors font-medium text-sm"
-                                  >
-                                    Cancelar
-                                  </button>
-                                )}
-                                <button
-                                  onClick={() => handleCheckout()}
-                                  disabled={isLoading}
-                                  className="flex-1 bg-[#eb1902] text-white px-4 py-2.5 rounded-xl hover:bg-[#c11300] disabled:bg-gray-300 disabled:cursor-not-allowed flex items-center justify-center gap-2 transition-colors font-semibold text-sm shadow-sm"
-                                >
-                                  <CreditCard className="w-4 h-4" />
-                                  {isLoading ? "Procesando..." : "Continuar al pago"}
-                                </button>
-                              </div>
-                            </div>
-                          ) : (
-                            /* Botón inicial para pagar con tarjeta */
+                          {editingPhone && (
                             <button
-                              onClick={handleCardPhoneStart}
+                              type="button"
+                              onClick={() => {
+                                setEditingPhone(false);
+                                setCardPhoneError("");
+                              }}
                               disabled={isLoading}
-                              className="w-full bg-[#eb1902] text-white px-4 py-3.5 rounded-xl hover:bg-[#c11300] disabled:bg-gray-300 disabled:cursor-not-allowed flex items-center justify-center gap-2.5 transition-colors font-semibold shadow-sm"
+                              className="mt-1 w-full rounded-lg border border-gray-200 py-2 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-50"
                             >
-                              <CreditCard className="w-5 h-5" />
-                              {isLoading ? "Procesando..." : "Pagar con tarjeta"}
+                              Cancelar edición
                             </button>
-                          )}
-
-                          {cardError && (
-                            <div className="flex items-start gap-2 text-sm text-[#eb1902] font-medium bg-rose-50 border border-rose-200 rounded-xl p-3">
-                              <span>{cardError}</span>
-                            </div>
-                          )}
-
-                          {/* ── PAGO AL RECIBIR (delivery) ── */}
-                          {serviceType === 'delivery' && (
-                            <div className="space-y-2">
-                              {hasPhoneAndConsent && !showCodPhoneForm ? (
-                                /* Ya tiene teléfono guardado: pastilla + botón directo */
-                                <div className="space-y-2">
-                                  <div className="flex items-center justify-between rounded-xl border border-gray-200 bg-gray-50 px-4 py-2.5">
-                                    <div className="flex items-center gap-2 text-xs text-gray-600">
-                                      <span className="font-medium">
-                                        +52 {clerkPhone.slice(0, 3)} {clerkPhone.slice(3, 6)} {clerkPhone.slice(6)}
-                                      </span>
-                                    </div>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleCashOnDeliveryStart(true)}
-                                      className="text-xs font-semibold text-gray-500 hover:text-gray-800 underline underline-offset-2 transition-colors"
-                                    >
-                                      Cambiar
-                                    </button>
-                                  </div>
-                                  <button
-                                    onClick={handleCashOnDeliverySubmit}
-                                    disabled={isLoading}
-                                    className="w-full bg-white text-[#eb1902] border-2 border-[#eb1902] px-4 py-3.5 rounded-xl hover:bg-rose-50 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2.5 transition-colors font-semibold shadow-sm"
-                                  >
-                                    <Banknote className="w-5 h-5" />
-                                    {isLoading ? 'Procesando...' : 'Pagar al recibir (Efectivo)'}
-                                  </button>
-                                </div>
-                              ) : (
-                                /* Formulario de teléfono para COD */
-                                <div
-                                  className={`overflow-hidden transition-all duration-300 ease-out ${
-                                    showCodPhoneForm ? 'max-h-72 opacity-100' : 'max-h-0 opacity-0'
-                                  }`}
-                                >
-                                  <div className="space-y-3 rounded-xl border-2 border-[#eb1902] bg-white p-4 shadow-sm">
-                                    <p className="text-sm font-semibold text-gray-800 flex items-center gap-2">
-                                      <span>📱</span> Teléfono de contacto
-                                    </p>
-                                    <div className="flex items-center gap-2 rounded-lg border-2 border-gray-200 bg-gray-50 px-3 py-2.5 focus-within:border-[#eb1902] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#eb1902]/20 transition-all">
-                                      <span className="text-sm font-semibold text-gray-600 whitespace-nowrap select-none">🇲🇽 +52</span>
-                                      <div className="w-px h-4 bg-gray-300 mx-1" />
-                                      <input
-                                        type="tel"
-                                        inputMode="numeric"
-                                        autoComplete="tel-national"
-                                        maxLength={10}
-                                        placeholder="4421234567"
-                                        value={cashOnDeliveryPhone.replace(/\D/g, "").slice(0, 10)}
-                                        onChange={(e) => {
-                                          setCashOnDeliveryPhone(e.target.value.replace(/\D/g, "").slice(0, 10));
-                                          if (codError) setCodError("");
-                                        }}
-                                        disabled={isLoading}
-                                        className="flex-1 bg-transparent text-sm font-medium text-gray-900 placeholder:text-gray-400 focus:outline-none disabled:opacity-50"
-                                      />
-                                    </div>
-                                    {codError && (
-                                      <p className="text-xs text-[#eb1902] font-medium flex items-center gap-1"><span>⚠</span>{codError}</p>
-                                    )}
-                                    <div className="flex gap-2">
-                                      <button
-                                        type="button"
-                                        onClick={() => setShowCodPhoneForm(false)}
-                                        disabled={isLoading}
-                                        className="flex-1 border-2 border-gray-200 text-gray-600 px-3 py-2.5 rounded-xl hover:border-gray-300 transition-colors font-medium text-sm"
-                                      >
-                                        Cancelar
-                                      </button>
-                                      <button
-                                        onClick={handleCashOnDeliverySubmit}
-                                        disabled={isLoading}
-                                        className="flex-1 bg-[#eb1902] text-white border-2 border-[#eb1902] px-3 py-2.5 rounded-xl hover:bg-[#c11300] disabled:opacity-50 flex items-center justify-center gap-2 transition-colors font-semibold text-sm"
-                                      >
-                                        <Banknote className="w-4 h-4" />
-                                        {isLoading ? 'Procesando...' : 'Confirmar'}
-                                      </button>
-                                    </div>
-                                  </div>
-                                </div>
-                              )}
-
-                              {!hasPhoneAndConsent && !showCodPhoneForm && (
-                                <button
-                                  onClick={() => handleCashOnDeliveryStart()}
-                                  disabled={isLoading}
-                                  className="w-full bg-white text-[#eb1902] border-2 border-[#eb1902] px-4 py-3.5 rounded-xl hover:bg-rose-50 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2.5 transition-colors font-semibold shadow-sm"
-                                >
-                                  <Banknote className="w-5 h-5" />
-                                  {isLoading ? 'Procesando...' : 'Pagar al recibir (Efectivo)'}
-                                </button>
-                              )}
-
-                              {codError && !showCodPhoneForm && (
-                                <p className="text-sm text-[#eb1902] font-medium flex items-center gap-1"><span>⚠</span>{codError}</p>
-                              )}
-                            </div>
-                          )}
-
-                          {/* ── PAGO EN TIENDA (pickup) ── */}
-                          {serviceType === 'pickup' && (
-                            <div className="space-y-2">
-                              {hasPhoneAndConsent && !showPickupPhoneForm ? (
-                                /* Ya tiene teléfono guardado: pastilla + botón directo */
-                                <div className="space-y-2">
-                                  <div className="flex items-center justify-between rounded-xl border border-gray-200 bg-gray-50 px-4 py-2.5">
-                                    <div className="flex items-center gap-2 text-xs text-gray-600">
-                                      <span>📱</span>
-                                      <span className="font-medium">
-                                        +52 {clerkPhone.slice(0, 3)} {clerkPhone.slice(3, 6)} {clerkPhone.slice(6)}
-                                      </span>
-                                    </div>
-                                    <button
-                                      type="button"
-                                      onClick={() => handlePickupStart(true)}
-                                      className="text-xs font-semibold text-gray-500 hover:text-gray-800 underline underline-offset-2 transition-colors"
-                                    >
-                                      Cambiar
-                                    </button>
-                                  </div>
-                                  <button
-                                    onClick={handlePickupPayment}
-                                    disabled={isLoading}
-                                    className="w-full bg-white text-green-700 border-2 border-green-600 px-4 py-3.5 rounded-xl hover:bg-green-50 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2.5 transition-colors font-semibold shadow-sm"
-                                  >
-                                    <Banknote className="w-5 h-5" />
-                                    {isLoading ? 'Procesando...' : 'Pagar en tienda (Efectivo)'}
-                                  </button>
-                                </div>
-                              ) : (
-                                /* Formulario de teléfono para pickup */
-                                <div
-                                  className={`overflow-hidden transition-all duration-300 ease-out ${
-                                    showPickupPhoneForm ? 'max-h-72 opacity-100' : 'max-h-0 opacity-0'
-                                  }`}
-                                >
-                                  <div className="space-y-3 rounded-xl border-2 border-green-600 bg-white p-4 shadow-sm">
-                                    <p className="text-sm font-semibold text-gray-800 flex items-center gap-2">
-                                      <span>📱</span> Teléfono de contacto
-                                    </p>
-                                    <div className="flex items-center gap-2 rounded-lg border-2 border-gray-200 bg-gray-50 px-3 py-2.5 focus-within:border-green-600 focus-within:bg-white focus-within:ring-2 focus-within:ring-green-600/20 transition-all">
-                                      <span className="text-sm font-semibold text-gray-600 whitespace-nowrap select-none">🇲🇽 +52</span>
-                                      <div className="w-px h-4 bg-gray-300 mx-1" />
-                                      <input
-                                        type="tel"
-                                        inputMode="numeric"
-                                        autoComplete="tel-national"
-                                        maxLength={10}
-                                        placeholder="4421234567"
-                                        value={pickupPhone.replace(/\D/g, "").slice(0, 10)}
-                                        onChange={(e) => {
-                                          setPickupPhone(e.target.value.replace(/\D/g, "").slice(0, 10));
-                                          if (pickupError) setPickupError("");
-                                        }}
-                                        disabled={isLoading}
-                                        className="flex-1 bg-transparent text-sm font-medium text-gray-900 placeholder:text-gray-400 focus:outline-none disabled:opacity-50"
-                                      />
-                                    </div>
-                                    {pickupError && (
-                                      <p className="text-xs text-green-700 font-medium flex items-center gap-1"><span>⚠</span>{pickupError}</p>
-                                    )}
-                                    <div className="flex gap-2">
-                                      <button
-                                        type="button"
-                                        onClick={() => setShowPickupPhoneForm(false)}
-                                        disabled={isLoading}
-                                        className="flex-1 border-2 border-gray-200 text-gray-600 px-3 py-2.5 rounded-xl hover:border-gray-300 transition-colors font-medium text-sm"
-                                      >
-                                        Cancelar
-                                      </button>
-                                      <button
-                                        onClick={handlePickupPayment}
-                                        disabled={isLoading}
-                                        className="flex-1 bg-green-600 text-white px-3 py-2.5 rounded-xl hover:bg-green-700 disabled:opacity-50 flex items-center justify-center gap-2 transition-colors font-semibold text-sm"
-                                      >
-                                        <Banknote className="w-4 h-4" />
-                                        {isLoading ? 'Procesando...' : 'Confirmar'}
-                                      </button>
-                                    </div>
-                                  </div>
-                                </div>
-                              )}
-
-                              {!hasPhoneAndConsent && !showPickupPhoneForm && (
-                                <button
-                                  onClick={() => handlePickupStart()}
-                                  disabled={isLoading}
-                                  className="w-full bg-white text-green-700 border-2 border-green-600 px-4 py-3.5 rounded-xl hover:bg-green-50 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2.5 transition-colors font-semibold shadow-sm"
-                                >
-                                  <Banknote className="w-5 h-5" />
-                                  {isLoading ? 'Procesando...' : 'Pagar en tienda (Efectivo)'}
-                                </button>
-                              )}
-
-                              {pickupError && !showPickupPhoneForm && (
-                                <p className="text-sm text-green-700 font-medium flex items-center gap-1"><span>⚠</span>{pickupError}</p>
-                              )}
-                            </div>
                           )}
                         </div>
                       )}
                     </div>
                   )}
 
-
-                  {/* Beneficios */}
-                  {serviceType && (
-                    <div className="bg-gray-50 rounded-lg p-3 space-y-2 text-xs text-gray-600">
-                      <div className="flex items-center justify-center py-2">
-                        <Image
-                          src="/Powered by Stripe - blurple.svg"
-                          alt="Powered by Stripe"
-                          width={120}
-                          height={40}
-                          className="h-auto"
-                        />
-                      </div>
-                      
+                  {method === "cash" && (
+                    <div>
+                      {serviceType === "delivery" ? (
+                        <>
+                          {hasPhoneAndConsent && !showCodPhoneForm ? (
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-gray-200 bg-white px-4 py-3">
+                              <div className="flex min-w-0 items-center gap-2.5">
+                                <Phone className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden />
+                                <div className="min-w-0">
+                                  <p className="text-[11px] font-black uppercase tracking-wide text-gray-500">
+                                    WhatsApp
+                                  </p>
+                                  <p className="text-sm font-bold tracking-wide text-[#09193B]">
+                                    +52 {clerkPhone.slice(0, 3)} {clerkPhone.slice(3, 6)}{" "}
+                                    {clerkPhone.slice(6)}
+                                  </p>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCodError("");
+                                  setCodPhoneError("");
+                                  setCashOnDeliveryPhone(clerkPhone);
+                                  setShowCodPhoneForm(true);
+                                }}
+                                className="shrink-0 text-xs font-black uppercase tracking-wide text-[#09193B] underline underline-offset-4 transition-colors hover:text-[#EB1902]"
+                              >
+                                Cambiar
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="space-y-3 border-2 border-gray-200 bg-white p-4">
+                              <PhoneHeading>Teléfono de WhatsApp</PhoneHeading>
+                              <PhoneField
+                                value={cashOnDeliveryPhone}
+                                placeholder="4421234567"
+                                onChange={(value) => {
+                                  setCashOnDeliveryPhone(value);
+                                  if (codPhoneError) setCodPhoneError("");
+                                }}
+                                disabled={isLoading}
+                              />
+                              {codPhoneError && (
+                                <CheckoutError>{codPhoneError}</CheckoutError>
+                              )}
+                              {showCodPhoneForm && hasPhoneAndConsent && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setShowCodPhoneForm(false);
+                                    setCodError("");
+                                  }}
+                                  disabled={isLoading}
+                                  className="mt-1 w-full rounded-lg border border-gray-200 py-2 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-50"
+                                >
+                                  Cancelar
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          {hasPhoneAndConsent && !showPickupPhoneForm ? (
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-gray-200 bg-white px-4 py-3">
+                              <div className="flex min-w-0 items-center gap-2.5">
+                                <Phone className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden />
+                                <div className="min-w-0">
+                                  <p className="text-[11px] font-black uppercase tracking-wide text-gray-500">
+                                    WhatsApp
+                                  </p>
+                                  <p className="text-sm font-bold tracking-wide text-[#09193B]">
+                                    +52 {clerkPhone.slice(0, 3)} {clerkPhone.slice(3, 6)}{" "}
+                                    {clerkPhone.slice(6)}
+                                  </p>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPickupError("");
+                                  setPickupPhoneError("");
+                                  setPickupPhone(clerkPhone);
+                                  setShowPickupPhoneForm(true);
+                                }}
+                                className="shrink-0 text-xs font-black uppercase tracking-wide text-[#09193B] underline underline-offset-4 transition-colors hover:text-[#EB1902]"
+                              >
+                                Cambiar
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="space-y-3 border-2 border-gray-200 bg-white p-4">
+                              <PhoneHeading>Teléfono de WhatsApp</PhoneHeading>
+                              <PhoneField
+                                value={pickupPhone}
+                                placeholder="4421234567"
+                                onChange={(value) => {
+                                  setPickupPhone(value);
+                                  if (pickupPhoneError) setPickupPhoneError("");
+                                }}
+                                disabled={isLoading}
+                              />
+                              {pickupPhoneError && (
+                                <CheckoutError>{pickupPhoneError}</CheckoutError>
+                              )}
+                              {showPickupPhoneForm && hasPhoneAndConsent && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setShowPickupPhoneForm(false);
+                                    setPickupError("");
+                                  }}
+                                  disabled={isLoading}
+                                  className="mt-1 w-full rounded-lg border border-gray-200 py-2 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-50"
+                                >
+                                  Cancelar
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </>
+                      )}
                     </div>
                   )}
+
+                  {serviceType === "delivery" && method && (
+                    <label className="mt-2 block border-2 border-gray-200 bg-white p-4">
+                      <span className="block text-sm font-semibold text-gray-900">
+                        Instrucciones para la entrega (opcional)
+                      </span>
+                      <span className="mt-1 block text-xs text-gray-500">
+                        Privada, condominio, edificio, acceso, referencias o indicaciones para
+                        encontrarte.
+                      </span>
+                      <textarea
+                        value={deliveryNotes}
+                        onChange={(event) =>
+                          setDeliveryNotes(event.target.value.slice(0, 500))
+                        }
+                        maxLength={500}
+                        rows={3}
+                        placeholder="Ej. Privada Los Olivos, casa 12. Marcar al llegar; caseta por la entrada norte."
+                        className="mt-3 w-full resize-none border-2 border-gray-200 px-3 py-2 text-sm text-gray-900 outline-none focus:border-[#09193B]"
+                      />
+                    </label>
+                  )}
+
+                  {/* Desglose único: subtotal, envío (si aplica), tarifa y total */}
+                  <div className="mt-2 space-y-1 border-2 border-gray-200 bg-white p-4 text-sm font-semibold">
+                    <div className="flex flex-wrap items-center justify-between gap-x-2">
+                      <span>
+                        Subtotal ({totalQuantity}{" "}
+                        {totalQuantity === 1 ? "producto" : "productos"})
+                      </span>
+                      <span>${productsSubtotal.toFixed(2)}</span>
+                    </div>
+                    {serviceType === "delivery" && (
+                      <div className="flex flex-wrap items-center justify-between gap-x-2">
+                        <span>Envío</span>
+                        <span>
+                          {shippingCost === 0
+                            ? "Gratis"
+                            : `$${(shippingCost ?? 0).toFixed(2)} MXN`}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-x-2">
+                      <span>Tarifa de servicio</span>
+                      <span>${platformServiceFee.toFixed(2)} MXN</span>
+                    </div>
+                    <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-2 border-t-2 border-gray-200 pt-3">
+                      <span className="text-sm font-semibold text-gray-700">Total:</span>
+                      <span className="text-2xl font-bold text-[#09193B]">
+                        ${orderTotal.toFixed(2).split(".")[0]}
+                        <span className="text-sm">.{orderTotal.toFixed(2).split(".")[1]}</span>
+                      </span>
+                    </div>
+                  </div>
+
+                  {method === "card" && cardError && (
+                    <CheckoutError>{cardError}</CheckoutError>
+                  )}
+                  {method === "cash" && serviceType === "delivery" && codError && (
+                    <CheckoutError>{codError}</CheckoutError>
+                  )}
+                  {method === "cash" && serviceType === "pickup" && pickupError && (
+                    <CheckoutError>{pickupError}</CheckoutError>
+                  )}
+
+                  {method && (
+                    <p className="mt-2 text-center text-[10px] leading-4 text-gray-400">
+                      Al continuar aceptas los{" "}
+                      <Link
+                        className="font-medium text-gray-600 underline underline-offset-2 transition-colors hover:text-[#EB1902]"
+                        href="/legal/terminos-clientes"
+                        target="_blank"
+                      >
+                        Términos y Condiciones
+                      </Link>
+                      , el{" "}
+                      <Link
+                        className="font-medium text-gray-600 underline underline-offset-2 transition-colors hover:text-[#EB1902]"
+                        href="/legal/privacidad"
+                        target="_blank"
+                      >
+                        Aviso de Privacidad
+                      </Link>{" "}
+                      y la{" "}
+                      <Link
+                        className="font-medium text-gray-600 underline underline-offset-2 transition-colors hover:text-[#EB1902]"
+                        href="/legal/cancelaciones-reembolsos"
+                        target="_blank"
+                      >
+                        Política de Cancelaciones
+                      </Link>
+                      .
+                    </p>
+                  )}
+
                 </div>
-              ) : (
-                <SignInButton mode="modal">
-                  <button className="mt-6 w-full bg-blue-600 text-white px-4 py-3 rounded-lg hover:bg-blue-700 transition-colors font-medium">
-                    Inicia sesión para continuar
-                  </button>
-                </SignInButton>
               )}
             </div>
+
+            {/* CTA de pago suspendida: mismos botones que el paso 1. Tocar el
+                método cobra directamente. */}
+            {!clientSecret && (
+              <div className="fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+0.75rem)] z-40 border-t-2 border-gray-200 bg-white px-4 pb-3 pt-3 lg:static lg:mt-2 lg:border-0 lg:bg-transparent lg:p-0">
+                <div className="mx-auto grid max-w-3xl grid-cols-1 gap-2.5">
+                  {isSelectedStoreClosed ? (
+                    <button
+                      type="button"
+                      disabled
+                      className="cursor-not-allowed bg-gray-200 px-4 py-3.5 text-sm font-black uppercase tracking-wide text-gray-500"
+                    >
+                      Tienda cerrada
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMethod("card");
+                          clearCheckoutErrors();
+                          if (hasPhoneAndConsent && !editingPhone) {
+                            void handleCheckout(clerkPhone);
+                          } else {
+                            void handleCheckout();
+                          }
+                        }}
+                        disabled={isLoading || !onlinePaymentsEnabled}
+                        className="flex items-center justify-center gap-2.5 bg-[#09193B] px-4 py-3.5 text-white transition-colors hover:bg-[#0d2352] disabled:cursor-not-allowed disabled:bg-gray-200 disabled:text-gray-500"
+                      >
+                        {isLoading ? (
+                          <Loader2 className="h-[18px] w-[18px] shrink-0 animate-spin" />
+                        ) : (
+                          <CreditCard className="h-[18px] w-[18px] shrink-0" />
+                        )}
+                        <span className="text-sm font-black uppercase tracking-wide">
+                          {isLoading
+                            ? "Procesando…"
+                            : onlinePaymentsEnabled
+                              ? "Tarjeta"
+                              : "Pago en línea no disponible"}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMethod("cash");
+                          clearCheckoutErrors();
+                          if (serviceType === "delivery") {
+                            handleCashOnDeliveryStart();
+                            void handleCashOnDeliverySubmit();
+                          } else {
+                            handlePickupStart();
+                            void handlePickupPayment();
+                          }
+                        }}
+                        disabled={isLoading}
+                        className="flex items-center justify-center gap-2.5 bg-[#EB1902] px-4 py-3.5 text-white transition-colors hover:bg-[#c11300] disabled:cursor-not-allowed disabled:bg-gray-200 disabled:text-gray-500"
+                      >
+                        {isLoading ? (
+                          <Loader2 className="h-[18px] w-[18px] shrink-0 animate-spin" />
+                        ) : (
+                          <Banknote className="h-[18px] w-[18px] shrink-0" />
+                        )}
+                        <span className="text-sm font-black uppercase tracking-wide">
+                          {isLoading ? "Procesando…" : "Efectivo"}
+                        </span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
-        </div>
+        )}
       </div>
+
+      {/* Selector de dirección (libreta compartida) — única vía de cambio */}
+      {user && (
+        <Dialog open={addressDialogOpen} onOpenChange={setAddressDialogOpen}>
+          <DialogContent className="w-[calc(100vw-1.5rem)] max-w-xl overflow-hidden p-0">
+            <DialogHeader className="border-b px-5 py-4">
+              <DialogTitle>Selecciona una dirección</DialogTitle>
+            </DialogHeader>
+            <div className="max-h-[calc(85vh-6rem)] overflow-y-auto px-4 pb-5 pt-4 sm:px-5">
+              <AddressSelector
+                userId={user.id}
+                onSelect={(address) => void applySelectedAddress(address)}
+              />
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 }
 
 export default BasketPage;
-
-
-
-
-
-
