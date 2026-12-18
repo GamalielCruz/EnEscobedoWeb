@@ -49,6 +49,8 @@ import { useUser } from "@clerk/nextjs";
 import { AddressSelector } from "./AddressSelector";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
 import { customerAddressToMandadoPoint } from "@/lib/address-utils";
+import type { CustomerAddress } from "@/lib/customer-address";
+import { useUserAddresses } from "@/hooks/useUserAddresses";
 import {
   DRIVE_ELEVATION,
   DRIVE_MOTION_DURATION,
@@ -57,6 +59,19 @@ import {
 
 type Mode = MandadoMode;
 type View = "main" | "picking";
+// Comercio de la zona que NO está en la app (farmacia, tienda, súper). Se
+// puede elegir como punto de compra desde el mapa.
+type NearbyPlace = {
+  id: string;
+  name: string;
+  category: string;
+  addressLine: string;
+  lat: number;
+  lng: number;
+  distance: number;
+};
+// Recuadro geográfico (lo que se ve en el mapa).
+type MapBox = { west: number; east: number; south: number; north: number };
 type ConfirmStep = 1 | 2;
 type AddressPoint = MandadoAddressPoint;
 type QuoteState =
@@ -67,6 +82,21 @@ type QuoteState =
   | { status: "error" };
 
 const defaultCenter = { lat: 20.502, lng: -100.145 };
+
+// Distancia en metros entre dos puntos (haversine).
+const distanceMeters = (
+  a: { lat: number; lng: number },
+  b: { lat: number; lng: number }
+) => {
+  const R = 6371000;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+};
 
 const MODE_OPTIONS: Array<{ value: Mode; label: string }> = [
   { value: "pickup", label: "Enviar" },
@@ -86,6 +116,20 @@ const pinIcon = (label?: string) => {
 
 // Punto azul del cliente: ubicación aproximada mientras elige sus puntos.
 // El pulso reutiliza animate-ping (ya presente en la app).
+// Comercio cercano en el mapa: etiqueta blanca con el nombre y un cuadro
+// rojo con el ícono de bolsa. Se toca para usarlo como punto de compra (el
+// pin numerado del punto queda libre para ajustes manuales).
+const placePinHtml = (name: string) => {
+  // Se recorta el nombre ANTES de escapar, para no cortar una entidad (&quot;).
+  const label = (name.length > 22 ? `${name.slice(0, 21)}…` : name)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+  const bag = `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>`;
+  return `<div style="display:flex;align-items:center;gap:5px;background:#ffffff;border:2px solid #09193B;padding:3px 7px 3px 4px;box-shadow:0 2px 10px rgba(15,23,42,0.28);white-space:nowrap;font-family:Helvetica,Arial,sans-serif;font-size:10px;font-weight:800;color:#09193B"><span style="display:flex;align-items:center;justify-content:center;width:15px;height:15px;background:#EB1901">${bag}</span>${label}</div>`;
+};
+
 const userLocationPinHtml = `<div style="position:relative;width:18px;height:18px"><span style="position:absolute;bottom:26px;left:50%;transform:translateX(-50%);white-space:nowrap;background:#ffffff;color:#09193B;font-family:Helvetica,Arial,sans-serif;font-size:9px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;padding:3px 7px;box-shadow:0 2px 10px rgba(15,23,42,0.25)">Tu ubicación</span><span class="animate-ping motion-reduce:animate-none" style="position:absolute;inset:-10px;border-radius:9999px;background:rgba(37,99,235,0.25)"></span><span style="position:absolute;inset:0;border-radius:9999px;background:#2563EB;border:2.5px solid #ffffff;box-shadow:0 1px 6px rgba(15,23,42,0.45)"></span></div>`;
 
 // El mapa llena exactamente su contenedor absoluto (inset-0 del overlay fijo).
@@ -128,6 +172,9 @@ export default function MandadoMapFlow() {
 
   // Libreta de direcciones compartida (Clerk privateMetadata).
   const { user, isLoaded: clerkLoaded } = useUser();
+  // Misma fuente de direcciones que el basket: se ofrecen como sugerencias al
+  // elegir un punto, sin sacar al cliente de donde ya está en el mapa.
+  const { addresses: savedAddresses } = useUserAddresses(user?.id);
   const [addressDialogFor, setAddressDialogFor] = useState<"origin" | "destination" | null>(null);
 
   // Indicaciones opcionales para el repartidor (recolección y entrega).
@@ -148,15 +195,9 @@ export default function MandadoMapFlow() {
   // Destinatario: nombre y teléfono. Con NIP activo definen quién recibe el envío.
   const [recipientName, setRecipientName] = useState("");
   const [recipientPhone, setRecipientPhone] = useState("");
-  // Declaración del usuario sobre si el destinatario usa WhatsApp (AJUSTE 2:
-  // NO es una verdad verificada; define el canal del NIP).
-  const [recipientWhatsAppDeclared, setRecipientWhatsAppDeclared] = useState(true);
-  // Confirmación explícita del remitente de ser el canal fallback del NIP cuando
-  // el destinatario no tiene WhatsApp (AJUSTE 1). Se persiste en la orden.
-  const [senderFallbackAccepted, setSenderFallbackAccepted] = useState(false);
-  // Flujo explícito (regla 3): el remitente recibe el código aunque no haya datos
-  // del destinatario. ACTIVADO POR DEFECTO: es la ruta más simple y no exige
-  // datos extra (el código llega al WhatsApp del que envía).
+  // Flujo explícito: el remitente recibe el código aunque no haya datos del
+  // destinatario. ACTIVADO POR DEFECTO: es la ruta más simple y no exige datos
+  // extra (el código llega al WhatsApp del que envía).
   const [nipToSender, setNipToSender] = useState(true);
 
   // Progressive disclosure de los detalles opcionales: cada bloque se expande
@@ -183,6 +224,21 @@ export default function MandadoMapFlow() {
   const [isGeocoding, setIsGeocoding] = useState(false);
   const [locationDetected, setLocationDetected] = useState(false);
   const [locationError, setLocationError] = useState("");
+  // Dirección legible de "Tu ubicación" (geocodificación inversa del GPS).
+  // Sin ella el cliente no sabe en dónde está parado en la hoja de selección.
+  const [currentPlaceLabel, setCurrentPlaceLabel] = useState("");
+  const [locatingCurrent, setLocatingCurrent] = useState(false);
+  const currentPlaceKey = useRef("");
+  // Comercios de la zona (farmacias, tiendas, súper) para elegir el punto de
+  // compra sin buscarlos a mano en el mapa.
+  const [places, setPlaces] = useState<NearbyPlace[]>([]);
+  const [placesLoading, setPlacesLoading] = useState(false);
+  // Recuadro ya consultado: no se repite la consulta en cada movimiento.
+  const placesBox = useRef<MapBox | null>(null);
+  // Qué parte del mapa ve el cliente. La lista muestra solo esos comercios.
+  const [mapBounds, setMapBounds] = useState<MapBox | null>(null);
+  // La hoja de la lista se puede plegar para dejar el mapa libre.
+  const [sheetCollapsed, setSheetCollapsed] = useState(false);
   const [pinHint, setPinHint] = useState(false);
   const pinHintTimer = useRef<number | null>(null);
 
@@ -392,6 +448,58 @@ export default function MandadoMapFlow() {
     };
   }, [searchInput]);
 
+  // ── Comercios del mapa visible (solo al comprar por el cliente) ─────
+  // Se pide un recuadro más grande que el visible (60 % por lado) para no
+  // repetir la consulta con cada movimiento corto. Si falla, el cliente elige
+  // el punto a mano.
+  useEffect(() => {
+    if (mode !== "purchase" || !mapBounds) return;
+
+    const padX = (mapBounds.east - mapBounds.west) * 0.6;
+    const padY = (mapBounds.north - mapBounds.south) * 0.6;
+    const requestBox: MapBox = {
+      west: mapBounds.west - padX,
+      south: mapBounds.south - padY,
+      east: mapBounds.east + padX,
+      north: mapBounds.north + padY,
+    };
+
+    const cached = placesBox.current;
+    const covered =
+      cached !== null &&
+      mapBounds.west >= cached.west &&
+      mapBounds.east <= cached.east &&
+      mapBounds.south >= cached.south &&
+      mapBounds.north <= cached.north;
+    if (covered) return;
+
+    let cancelled = false;
+    setPlacesLoading(true);
+    const timer = window.setTimeout(() => {
+      const query =
+        `west=${requestBox.west}&south=${requestBox.south}` +
+        `&east=${requestBox.east}&north=${requestBox.north}`;
+      fetch(`/api/mandado/nearby-places?${query}`)
+        .then((response) => (response.ok ? response.json() : null))
+        .then((data) => {
+          if (cancelled || !mounted.current) return;
+          if (Array.isArray(data?.places)) {
+            placesBox.current = requestBox;
+            setPlaces(data.places as NearbyPlace[]);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled && mounted.current) setPlacesLoading(false);
+        });
+    }, 300);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [mode, mapBounds]);
+
   const choosePoint = useCallback(async (
     position: { lat: number; lng: number },
     address?: string,
@@ -537,6 +645,7 @@ export default function MandadoMapFlow() {
     setPredictions([]);
     setLocationDetected(false);
     setSaveDraftPoint(false);
+    setSheetCollapsed(false);
     const point = target === "origin" ? origin : destination;
     if (point) {
       // Al editar un punto ya elegido, el pin se mantiene visible y la vista
@@ -549,10 +658,30 @@ export default function MandadoMapFlow() {
       // Vista lejana centrada al norte del origen (primer marcador 2): deja
       // claro que el marcador 1 ya quedó colocado y ahora toca el marcador 2.
       panMap({ lat: origin.lat + 0.006, lng: origin.lng }, 13);
+    } else if (userLocation) {
+      // Sin punto que editar: el mapa NO salta a Pedro Escobedo. Se queda en
+      // la ubicación que ya conoce del cliente (su GPS), como en el basket.
+      focusUserLocation(userLocation, { animate: true });
     } else {
-      panMap(defaultCenter, 14);
+      panMap(defaultCenter, 13);
     }
-  }, [origin, destination, panMap]);
+  }, [origin, destination, panMap, userLocation, focusUserLocation]);
+
+  // Nombre de "Tu ubicación" para la hoja: se resuelve una vez por posición.
+  useEffect(() => {
+    if (view !== "picking" || !userLocation) return;
+    const key = `${userLocation.lat.toFixed(5)},${userLocation.lng.toFixed(5)}`;
+    if (currentPlaceKey.current === key) return;
+    let cancelled = false;
+    currentPlaceKey.current = key;
+    void mapboxReverseGeocode(userLocation.lat, userLocation.lng).then((resolved) => {
+      if (cancelled || !mounted.current) return;
+      setCurrentPlaceLabel(resolved?.fullAddress || "");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [view, userLocation]);
 
   const cancelPicking = useCallback(() => {
     setView("main");
@@ -590,6 +719,194 @@ export default function MandadoMapFlow() {
     [startPicking]
   );
 
+  // Tras fijar el primer punto, la vista se queda en esa zona con el pin
+  // arriba de la hoja: el cliente ve en dónde está sin que el mapa salte.
+  const revealFirstPoint = useCallback(
+    (point: { lat: number; lng: number }) => {
+      panMap({ lat: point.lat - 0.0018, lng: point.lng }, 16);
+    },
+    [panMap]
+  );
+
+  // Aplica un punto ya resuelto (libreta o GPS) sin pasar por "Continuar":
+  // la hoja se cierra, igual que cuando se elige una dirección en el basket.
+  const applyPickedPoint = useCallback(
+    (point: AddressPoint) => {
+      pointsChosen.current = true;
+      if (pickingFor === "origin") {
+        setOrigin(point);
+        if (!destination && !origin) revealFirstPoint(point);
+      } else {
+        setDestination(point);
+        setConfirmStep(1);
+      }
+      fittedRouteKey.current = null;
+      setModeCompact(true);
+      setDraftAddress(null);
+      setSearchInput("");
+      setPredictions([]);
+      setLocationDetected(false);
+      setSaveDraftPoint(false);
+      setView("main");
+    },
+    [pickingFor, origin, destination, revealFirstPoint]
+  );
+
+  // Elegir una dirección guardada DESDE la pantalla de selección de punto.
+  const pickSavedAddress = useCallback(
+    (address: CustomerAddress) => {
+      const point = customerAddressToMandadoPoint(address);
+      if (!point) {
+        // Sin coordenadas: se deja el texto listo para colocarlo en el mapa.
+        setSearchInput(address.formattedAddress);
+        return;
+      }
+      applyPickedPoint(point);
+    },
+    [applyPickedPoint]
+  );
+
+  const pickPlace = useCallback(
+    (place: NearbyPlace) => {
+      const point: AddressPoint = {
+        label: place.addressLine ? `${place.name} · ${place.addressLine}` : place.name,
+        lat: place.lat,
+        lng: place.lng,
+      };
+      pointsChosen.current = true;
+      setPickingFor("origin");
+      setOrigin(point);
+      setModeCompact(true);
+      fittedRouteKey.current = null;
+      setDraftAddress(null);
+      setSearchInput("");
+      setPredictions([]);
+      setLocationDetected(false);
+      setSaveDraftPoint(false);
+      setView("main");
+      panMap(point, 16);
+    },
+    [panMap]
+  );
+
+  // Solo los comercios que caen dentro del mapa visible: la lista cambia al
+  // mover o acercar el mapa, en vez de mostrar todos los de la zona.
+  const visiblePlaces = useMemo(() => {
+    if (!mapBounds) return places;
+    const center = {
+      lat: (mapBounds.south + mapBounds.north) / 2,
+      lng: (mapBounds.west + mapBounds.east) / 2,
+    };
+    return places
+      .filter(
+        (place) =>
+          place.lng >= mapBounds.west &&
+          place.lng <= mapBounds.east &&
+          place.lat >= mapBounds.south &&
+          place.lat <= mapBounds.north
+      )
+      // La distancia se mide desde lo que el cliente ve, no desde la consulta.
+      .map((place) => ({ ...place, distance: Math.round(distanceMeters(center, place)) }))
+      .sort((a, b) => a.distance - b.distance);
+  }, [places, mapBounds]);
+
+  // La lista conserva los comercios visibles. En el mapa se muestran hasta 6,
+  // pero se omiten los pines cuyas etiquetas quedarían encima de otra.
+  const nearbyPlaces = useMemo(() => visiblePlaces.slice(0, 8), [visiblePlaces]);
+  const mapPlaces = useMemo(() => {
+    const map = mapRef.current?.map;
+    if (!map || typeof document === "undefined") return visiblePlaces.slice(0, 6);
+
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d");
+    if (context) context.font = "800 10px Helvetica, Arial, sans-serif";
+    const placed: Array<{ left: number; right: number; top: number; bottom: number }> = [];
+    const result: NearbyPlace[] = [];
+    const mapRect = map.getCanvas().getBoundingClientRect();
+
+    for (const place of visiblePlaces) {
+      const point = map.project([place.lng, place.lat]);
+      const label = place.name.length > 22 ? `${place.name.slice(0, 21)}…` : place.name;
+      // Ancho del texto + ícono, espacio, bordes y relleno del pin.
+      const width = (context?.measureText(label).width ?? label.length * 6) + 35;
+      const height = 25;
+      const gap = 8;
+      const halfWidth = width / 2;
+      // Un rótulo cortado por el borde del mapa se ve igual de mal que dos
+      // rótulos juntos: se omite hasta que el cliente mueva el mapa.
+      if (point.x - halfWidth < 2 || point.x + halfWidth > mapRect.width - 2) continue;
+      const bounds = {
+        left: point.x - halfWidth - gap,
+        right: point.x + halfWidth + gap,
+        top: point.y - height / 2 - gap,
+        bottom: point.y + height / 2 + gap,
+      };
+      const overlaps = placed.some(
+        (other) =>
+          bounds.left < other.right &&
+          bounds.right > other.left &&
+          bounds.top < other.bottom &&
+          bounds.bottom > other.top
+      );
+      if (overlaps) continue;
+
+      placed.push(bounds);
+      result.push(place);
+      if (result.length === 6) break;
+    }
+
+    return result;
+  }, [visiblePlaces, mapBounds]);
+
+  // Elegir "Tu ubicación" DESDE la hoja: usa el GPS ya conocido (o lo pide)
+  // y aplica el punto en el acto. La etiqueta es la dirección real del punto.
+  const pickCurrentLocation = useCallback(() => {
+    const settle = (position: { lat: number; lng: number }) => {
+      const key = `${position.lat.toFixed(5)},${position.lng.toFixed(5)}`;
+      const finish = (label: string) => {
+        setLocatingCurrent(false);
+        applyPickedPoint({ label: label || "Mi ubicación actual", lat: position.lat, lng: position.lng });
+      };
+      if (currentPlaceKey.current === key && currentPlaceLabel) {
+        finish(currentPlaceLabel);
+        return;
+      }
+      setIsGeocoding(true);
+      void mapboxReverseGeocode(position.lat, position.lng).then((resolved) => {
+        if (!mounted.current) return;
+        setIsGeocoding(false);
+        currentPlaceKey.current = key;
+        setCurrentPlaceLabel(resolved?.fullAddress || "");
+        finish(resolved?.fullAddress || "");
+      });
+    };
+
+    if (userLocation) {
+      settle(userLocation);
+      return;
+    }
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      setLocationError("Tu dispositivo no permite compartir la ubicación.");
+      return;
+    }
+    setLocatingCurrent(true);
+    setLocationError("");
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => {
+        const position = { lat: coords.latitude, lng: coords.longitude };
+        latestGpsLocation.current = position;
+        setUserLocation(position);
+        setLocationDetected(true);
+        settle(position);
+      },
+      () => {
+        setLocatingCurrent(false);
+        setLocationError("No pudimos obtener tu ubicación. Revisa el permiso de GPS e inténtalo de nuevo.");
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+    );
+  }, [applyPickedPoint, currentPlaceLabel, userLocation]);
+
   // Guardar el punto nuevo del mapa en la libreta (opcional, NO obligatorio).
   // Reutiliza POST /api/user/addresses; si falla no bloquea el mandado.
   const saveDraftToAddressBook = useCallback(async (point: AddressPoint) => {
@@ -626,9 +943,7 @@ export default function MandadoMapFlow() {
       // Solo al colocar el origen por primera vez (sin destino aún) se aleja
       // la vista para que el cliente note que sigue el marcador 2. Al re-editar
       // el origen el mapa no se mueve para no confundir.
-      if (!destination && !origin) {
-        panMap({ lat: point.lat + 0.006, lng: point.lng }, 13);
-      }
+      if (!destination && !origin) revealFirstPoint(point);
     } else {
       setDestination(point);
       setConfirmStep(1);
@@ -640,7 +955,7 @@ export default function MandadoMapFlow() {
     setLocationDetected(false);
     setSaveDraftPoint(false);
     setView("main");
-  }, [draftAddress, pickingFor, origin, destination, panMap, saveDraftPoint, saveDraftToAddressBook]);
+  }, [draftAddress, pickingFor, origin, destination, revealFirstPoint, saveDraftPoint, saveDraftToAddressBook]);
 
   const selectMode = useCallback((nextMode: Mode) => {
     if (nextMode === mode) return;
@@ -653,26 +968,22 @@ export default function MandadoMapFlow() {
 
 
   // ── Validación y CTA ──────────────────────────────────────────────
-  // Sin Entrega segura el teléfono del destinatario es opcional (solo notifica).
-  // Con Entrega segura (PASO 3) debe existir un canal WhatsApp para el NIP:
-  //  - canal destinatario → nombre + teléfono (10 dígitos) del destinatario;
-  //  - canal remitente (explícito, nipToSender) → el teléfono del remitente se
-  //    valida en el checkout (aquí solo se confirma la elección).
+  // Con Entrega segura el cliente solo decide quién recibe el código:
+  //  - «Yo» → se envía al WhatsApp del remitente (no exige datos extra);
+  //  - «La persona que recibe» → se necesitan su nombre y su WhatsApp.
   const recipientPhoneDigits = recipientPhone.replace(/\D/g, "");
   const recipientIdentified = recipientName.trim().length > 0 && recipientPhoneDigits.length === 10;
-  // Canal del NIP calculado IGUAL que el servidor (lib/mandado-nip-channel.ts):
-  //  - destinatario identificado + WhatsApp declarado → destinatario (regla 1);
-  //  - destinatario sin WhatsApp + confirmación explícita, o flujo "recibir el
-  //    código yo" → remitente (reglas 2/3);
-  //  - sin canal → null (no se puede confirmar con NIP).
-  const nipChannel =
-    !pinEnabled
-      ? null
-      : recipientIdentified && recipientWhatsAppDeclared
+  const recipientGetsCode = pinEnabled && !nipToSender;
+  const nipChannel: "sender" | "recipient" | null = !pinEnabled
+    ? null
+    : nipToSender
+      ? "sender"
+      : recipientIdentified
         ? "recipient"
-        : nipToSender || (recipientIdentified && !recipientWhatsAppDeclared && senderFallbackAccepted)
-          ? "sender"
-          : null;
+        : null;
+  // Los datos de quien recibe solo se guardan si hacen falta: para enviarle el
+  // código o para avisarle cuando no hay protección activa.
+  const includesRecipient = recipientGetsCode || (!pinEnabled && notifyActive);
   const canConfirm =
     Boolean(origin && destination && details.trim() && quote.status === "ready") &&
     (nipChannel !== null || !pinEnabled);
@@ -692,7 +1003,7 @@ export default function MandadoMapFlow() {
         />
       </div>
       <div>
-        <label className={labelCls} htmlFor="recipient-phone">Número telefónico</label>
+        <label className={labelCls} htmlFor="recipient-phone">WhatsApp</label>
         <div className="flex items-center gap-2 border-2 border-gray-200 bg-white px-3 py-3 transition focus-within:border-[#09193B]">
           <span className="whitespace-nowrap text-sm font-semibold text-gray-600">+52</span>
           <div className="h-4 w-px bg-gray-300" />
@@ -713,60 +1024,48 @@ export default function MandadoMapFlow() {
     </div>
   );
 
-  // Controles del canal del NIP: viven dentro del bloque "Proteger la entrega".
-  // ORDEN SIMPLE: primero la opción por defecto ("Recibir el código yo"), y
-  // solo si se desactiva aparece la decisión del WhatsApp del destinatario.
+  // Controles del canal del código: viven dentro de "Proteger la entrega".
+  // Una sola pregunta con dos opciones claras, sin preguntas encadenadas.
   const nipControlsNode = (
-    <div className="space-y-3">
-      {/* Opción por DEFECTO: el remitente recibe el código. */}
-      <div className="flex items-center justify-between gap-3 border-2 border-gray-200 px-3.5 py-3">
-        <div>
-          <p className="text-xs font-black text-[#09193B]">Recibir el código yo (remitente)</p>
-          <p className="mt-0.5 text-[11px] leading-4 text-gray-500">
-            {nipToSender
-              ? "El código llega a tu WhatsApp y tú se lo das al repartidor."
-              : "El código se enviará al destinatario."}
-          </p>
-        </div>
-        <ModernSwitch checked={nipToSender} onChange={setNipToSender} label="Recibir el código yo" />
-      </div>
-
-      {/* Solo al desactivar "Recibir el código yo" se decide el WhatsApp del destinatario. */}
-      {!nipToSender && (
-        <div className="flex items-center justify-between gap-3 border border-gray-200 bg-gray-50 px-3.5 py-3">
-          <div>
-            <p className="text-xs font-black text-gray-500">¿El destinatario tiene WhatsApp?</p>
-            <p className="mt-0.5 text-[11px] leading-4 text-gray-500">
-              {recipientWhatsAppDeclared
-                ? "El código se enviará a su WhatsApp."
-                : "Sin WhatsApp. Te lo enviaremos a ti."}
-            </p>
-          </div>
-          <ModernSwitch checked={recipientWhatsAppDeclared} onChange={setRecipientWhatsAppDeclared} label="El destinatario tiene WhatsApp" />
-        </div>
-      )}
-
-      {/* Fallback al remitente: una sola confirmación, sin explicaciones largas. */}
-      {!nipToSender && recipientIdentified && !recipientWhatsAppDeclared && (
-        <label className="flex items-start gap-3 border-2 border-gray-200 px-3.5 py-3">
-          <input
-            type="checkbox"
-            checked={senderFallbackAccepted}
-            onChange={(e) => setSenderFallbackAccepted(e.target.checked)}
-            className="mt-0.5 h-4 w-4 accent-[#eb1902]"
-          />
-          <span className="text-[11px] leading-4 text-gray-600">
-            <strong className="text-[#09193B]">Yo daré el código al destinatario.</strong>
+    <div className="space-y-2">
+      <p className="text-xs font-black text-[#09193B]">¿Quién recibe el código?</p>
+      <div role="radiogroup" aria-label="¿Quién recibe el código?" className="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          role="radio"
+          aria-checked={nipToSender}
+          onClick={() => setNipToSender(true)}
+          className={`flex flex-col justify-center border-2 px-3 py-2.5 text-left transition ${
+            nipToSender
+              ? "border-[#09193B] bg-[#09193B] text-white"
+              : "border-gray-200 bg-white text-[#09193B]"
+          }`}
+        >
+          <span className="block text-sm font-black leading-4">Yo</span>
+          <span className={`mt-0.5 block text-[11px] leading-4 ${nipToSender ? "text-white/75" : "text-gray-500"}`}>
+            A mi WhatsApp
           </span>
-        </label>
-      )}
-
-      {/* Aviso corto SOLO si falta algo para poder entregar el código. */}
-      {nipChannel === null && (
-        <p className="bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800">
-          {recipientIdentified
-            ? "Confirma que tú darás el código, o activa «Recibir el código yo»."
-            : "Completa el destinatario o activa «Recibir el código yo»."}
+        </button>
+        <button
+          type="button"
+          role="radio"
+          aria-checked={!nipToSender}
+          onClick={() => setNipToSender(false)}
+          className={`flex flex-col justify-center border-2 px-3 py-2.5 text-left transition ${
+            !nipToSender
+              ? "border-[#09193B] bg-[#09193B] text-white"
+              : "border-gray-200 bg-white text-[#09193B]"
+          }`}
+        >
+          <span className="block text-sm font-black leading-4">La persona que recibe</span>
+          <span className={`mt-0.5 block text-[11px] leading-4 ${!nipToSender ? "text-white/75" : "text-gray-500"}`}>
+            A su WhatsApp
+          </span>
+        </button>
+      </div>
+      {nipToSender && (
+        <p className="text-[11px] leading-4 text-gray-500">
+          Te lo enviamos a tu WhatsApp y tú se lo das al repartidor.
         </p>
       )}
     </div>
@@ -786,14 +1085,14 @@ export default function MandadoMapFlow() {
       originReference: originReference.trim() || undefined,
       destinationReference: destinationReference.trim() || undefined,
       pinEnabled,
-      recipientName: recipientName.trim() || undefined,
-      recipientPhone: recipientPhoneDigits,
-      // PASO 3 + AJUSTE 1/2: declaración y canal del NIP (el servidor decide
-      // igualmente con lib/mandado-nip-channel.ts; esto refleja la elección del
-      // usuario y persiste la confirmación explícita del fallback).
-      recipientWhatsAppDeclared,
-      senderNipFallbackAccepted: nipChannel === "sender" ? true : false,
-      nipRecipient: nipChannel === "sender" ? "sender" : "recipient",
+      recipientName: includesRecipient ? recipientName.trim() || undefined : undefined,
+      recipientPhone: includesRecipient ? recipientPhoneDigits : "",
+      // Declaración y canal del NIP (el servidor decide igualmente con
+      // lib/mandado-nip-channel.ts). Si elige "Yo", se registra el fallback al
+      // remitente sin obligar al destinatario a tener WhatsApp.
+      recipientWhatsAppDeclared: recipientGetsCode,
+      senderNipFallbackAccepted: pinEnabled && nipToSender,
+      nipRecipient: pinEnabled ? (nipToSender ? "sender" : "recipient") : undefined,
     };
     try {
       sessionStorage.setItem("mandadoCheckoutDraft", JSON.stringify(draft));
@@ -803,8 +1102,8 @@ export default function MandadoMapFlow() {
     router.push("/mandado/basket");
   }, [
     canConfirm, quote, mode, origin, destination, details, originReference, destinationReference,
-    pinEnabled, recipientName, recipientPhoneDigits, recipientWhatsAppDeclared,
-    senderFallbackAccepted, nipChannel, nipToSender, router,
+    pinEnabled, recipientName, recipientPhoneDigits, recipientGetsCode, includesRecipient,
+    nipToSender, router,
   ]);
 
   const ctaLabel =
@@ -853,12 +1152,81 @@ export default function MandadoMapFlow() {
     }
   }, [lockMap, mapReady]);
 
+  // ── Comercios visibles en el mapa ──
+  // Se mide el recuadro del mapa al terminar de mover, acercar, cambiar de
+  // tamaño o plegar la hoja. Así la lista sigue al cliente y no crece sin
+  // límite.
+  const measureVisibleMap = useCallback(() => {
+    const map = mapRef.current?.map;
+    if (!map) return;
+
+    // Solo la franja del mapa que queda a la vista: arriba empieza abajo del
+    // encabezado y abajo termina donde tapa la hoja.
+    const canvas = map.getCanvas();
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const header = pickingHeaderRef.current?.getBoundingClientRect();
+    const sheet = pickingSheetRef.current?.getBoundingClientRect();
+    const clamp = (value: number) => Math.min(Math.max(0, value), rect.height);
+    const top = clamp(header ? header.bottom - rect.top : 0);
+    const bottom = clamp(sheet ? sheet.top - rect.top : rect.height);
+    if (bottom - top < 40) return;
+    const northWest = map.unproject([0, top]);
+    const southEast = map.unproject([rect.width, bottom]);
+    setMapBounds({
+      west: northWest.lng,
+      north: northWest.lat,
+      east: southEast.lng,
+      south: southEast.lat,
+    });
+  }, []);
+
+  useEffect(() => {
+    const map = mapRef.current?.map;
+    if (!map || !mapReady) return;
+    measureVisibleMap();
+    map.on("moveend", measureVisibleMap);
+    map.on("resize", measureVisibleMap);
+    return () => {
+      map.off("moveend", measureVisibleMap);
+      map.off("resize", measureVisibleMap);
+    };
+  }, [mapReady, measureVisibleMap]);
+
+  // Al plegar o desplegar la hoja cambia el mapa visible. Se mide en el
+  // siguiente cuadro, cuando el navegador ya aplicó la nueva altura.
+  useEffect(() => {
+    const frame = requestAnimationFrame(measureVisibleMap);
+    return () => cancelAnimationFrame(frame);
+  }, [sheetCollapsed, measureVisibleMap]);
+
   const pinHtml = (url: string) =>
     `<img src="${url}" width="42" height="42" alt="" style="display:block" />`;
 
   const mapMarkers = useMemo<MapboxMapMarker[]>(() => {
     const list: MapboxMapMarker[] = [];
     const draggable = view !== "picking" && !routeOpen;
+
+    // Comercios cercanos: solo al comprar por el cliente, mientras elige el
+    // punto de compra (paso 1) o en la hoja de selección del origen. Al tocar
+    // uno se usa como punto de compra y la hoja se cierra.
+    const showPlaces =
+      mode === "purchase" &&
+      (view === "picking" ? pickingFor === "origin" : progress === "step1");
+    if (showPlaces) {
+      for (const place of mapPlaces) {
+        list.push({
+          id: `mandado-place-${place.id}`,
+          lat: place.lat,
+          lng: place.lng,
+          html: placePinHtml(place.name),
+          anchor: "center",
+          zIndex: 6,
+          title: place.name,
+          onClick: () => pickPlace(place),
+        });
+      }
+    }
 
     // Dónde está el cliente (o su posición aproximada). Queda debajo de los
     // pines 1 y 2 para no estorbar al elegir los puntos.
@@ -921,7 +1289,7 @@ export default function MandadoMapFlow() {
     }
 
     return list;
-  }, [userLocation, origin, destination, draftAddress, view, routeOpen, pickingFor, movePoint]);
+  }, [userLocation, origin, destination, draftAddress, view, routeOpen, pickingFor, movePoint, mapPlaces, pickPlace, mode, progress]);
 
   const mapLines = useMemo<MapboxMapLine[]>(() => {
     if (!origin || !destination || view !== "main") return [];
@@ -1176,11 +1544,24 @@ export default function MandadoMapFlow() {
               className="absolute bottom-0 left-0 right-0 z-40"
             >
               <div className={`${DRIVE_ELEVATION.sheet} flex flex-col border-t border-black/[0.06] bg-white`}>
-                <div className="flex justify-center pb-2 pt-4">
+                {/* Barra táctil: baja o sube la hoja para dejar el mapa libre. */}
+                <button
+                  type="button"
+                  onClick={() => setSheetCollapsed((value) => !value)}
+                  aria-expanded={!sheetCollapsed}
+                  aria-label={sheetCollapsed ? "Mostrar la lista" : "Ocultar la lista y ver el mapa"}
+                  className="flex w-full flex-col items-center gap-1 pb-2 pt-4"
+                >
                   <span className="h-1 w-10 bg-gray-300" aria-hidden />
-                </div>
+                  <span className="flex items-center gap-1 text-[10px] font-black uppercase tracking-[0.14em] text-gray-400">
+                    {sheetCollapsed ? "Ver negocios y direcciones" : "Ocultar lista"}
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 transition-transform ${sheetCollapsed ? "rotate-180" : ""}`}
+                    />
+                  </span>
+                </button>
 
-                <div className="px-6 pb-6">
+                <div className={`px-6 pb-6 ${sheetCollapsed ? "hidden" : ""}`}>
                   {draftAddress ? (
                     <div className="mb-4 text-center">
                       <p className="text-xs font-bold uppercase tracking-wide text-gray-500">
@@ -1192,6 +1573,121 @@ export default function MandadoMapFlow() {
                     <p className="mb-4 text-center text-sm text-gray-500">
                       Toca el mapa, busca una dirección o arrastra el pin
                     </p>
+                  )}
+
+                  {/* Comercios de la zona (solo al comprar por el cliente) y
+                      direcciones comparten una sola zona con scroll, para que
+                      la hoja no tape el mapa en teléfonos pequeños. */}
+                  {!draftAddress && (
+                  <div className="mb-3 max-h-[32svh] overflow-y-auto text-left">
+                  {!isPickup && pickingFor === "origin" && (
+                    <div className="mb-3">
+                      <p className="mb-1.5 text-[10px] font-black uppercase tracking-[0.14em] text-gray-400">
+                        Negocios en el mapa
+                      </p>
+                      <p className="mb-1.5 text-[11px] leading-4 text-gray-500">
+                        Los artículos comprados se cobran aparte en puerta.
+                      </p>
+                      {placesLoading && places.length === 0 ? (
+                        <p className="flex items-center justify-center gap-1.5 border-2 border-gray-200 px-3 py-3 text-[11px] font-semibold text-gray-500">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" /> Buscando negocios…
+                        </p>
+                      ) : nearbyPlaces.length > 0 ? (
+                        <div className="border-2 border-gray-200">
+                          {nearbyPlaces.map((place) => (
+                            <button
+                              key={place.id}
+                              type="button"
+                              onClick={() => pickPlace(place)}
+                              className="flex w-full items-center gap-2.5 border-b border-gray-100 px-3 py-2.5 text-left transition last:border-0 active:bg-gray-50"
+                            >
+                              <span className="flex h-6 w-6 shrink-0 items-center justify-center bg-[#EB1901]">
+                                <ShoppingBasket className="h-3.5 w-3.5 text-white" />
+                              </span>
+                              <span className="min-w-0 flex-1">
+                                <span className="block truncate text-xs font-bold text-[#09193B]">
+                                  {place.name}
+                                </span>
+                                <span className="block truncate text-[11px] text-gray-500">
+                                  {place.addressLine || place.category}
+                                </span>
+                              </span>
+                              <span className="shrink-0 text-[10px] font-bold text-gray-400">
+                                {place.distance < 1000
+                                  ? `${place.distance} m`
+                                  : `${(place.distance / 1000).toFixed(1)} km`}
+                              </span>
+                              <ChevronRight className="h-4 w-4 shrink-0 text-gray-300" />
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="border-2 border-gray-200 px-3 py-2.5 text-[11px] leading-4 text-gray-500">
+                          No hay negocios en esta parte del mapa. Muévelo, acércalo o elige el punto a mano.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Sugerencias: "Tu ubicación" siempre primero (para saber
+                      en dónde estamos) y después el historial de direcciones
+                      del cliente, con el mismo origen de datos que el basket. */}
+                    <div>
+                      <p className="mb-1.5 text-[10px] font-black uppercase tracking-[0.14em] text-gray-400">
+                        {clerkLoaded && user && savedAddresses.length > 0
+                          ? "Tu ubicación y tus direcciones"
+                          : "Tu ubicación"}
+                      </p>
+                      <div className="border-2 border-gray-200">
+                        <button
+                          type="button"
+                          onClick={pickCurrentLocation}
+                          disabled={locatingCurrent}
+                          className="flex w-full items-center gap-2.5 border-b border-gray-100 bg-blue-50/50 px-3 py-2.5 text-left transition active:bg-blue-50"
+                        >
+                          <span className="flex h-6 w-6 shrink-0 items-center justify-center bg-[#2563EB]">
+                            {locatingCurrent ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin text-white" />
+                            ) : (
+                              <Navigation className="h-3.5 w-3.5 text-white" />
+                            )}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-xs font-bold text-[#09193B]">
+                              Tu ubicación
+                            </span>
+                            <span className="block truncate text-[11px] text-gray-500">
+                              {locatingCurrent
+                                ? "Buscando tu dirección..."
+                                : currentPlaceLabel ||
+                                  (userLocation ? "Ubicación detectada en el mapa" : "Usar el GPS del teléfono")}
+                            </span>
+                          </span>
+                          <ChevronRight className="h-4 w-4 shrink-0 text-gray-300" />
+                        </button>
+
+                        {clerkLoaded && user && savedAddresses.slice(0, 4).map((address) => (
+                          <button
+                            key={address.id || address.formattedAddress}
+                            type="button"
+                            onClick={() => pickSavedAddress(address)}
+                            className="flex w-full items-center gap-2.5 border-b border-gray-100 px-3 py-2.5 text-left transition last:border-0 active:bg-gray-50"
+                          >
+                            <MapPin className="h-4 w-4 shrink-0 text-[#eb1901]" />
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate text-xs font-bold text-[#09193B]">
+                                {address.label}
+                              </span>
+                              <span className="block truncate text-[11px] text-gray-500">
+                                {address.formattedAddress}
+                              </span>
+                            </span>
+                            <ChevronRight className="h-4 w-4 shrink-0 text-gray-300" />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
                   )}
 
                   {isGeocoding && (
@@ -1269,7 +1765,7 @@ export default function MandadoMapFlow() {
               transition={{ duration: 0.28 }}
               className="absolute left-4 right-4 top-4 z-40 mx-auto w-auto sm:left-8 sm:right-8"
             >
-              <div className="mx-auto w-full max-w-md">
+              <div className="w-full">
                 {modeCompact ? (
                   <div className="flex items-center gap-2 border-2 border-gray-200 bg-white p-2 shadow-[0_8px_28px_rgba(0,0,0,0.18)]">
                     <button
@@ -1323,7 +1819,7 @@ export default function MandadoMapFlow() {
               animate={{ y: 0 }}
               exit={{ y: "100%" }}
               transition={{ duration: DRIVE_MOTION_DURATION.standard, ease: DRIVE_MOTION_EASE.enter }}
-              className="absolute inset-x-0 bottom-0 z-40 mx-auto w-full max-w-md"
+              className="absolute inset-x-0 bottom-0 z-40 w-full"
             >
               <div className={`${DRIVE_ELEVATION.sheet} flex flex-col overflow-hidden border-t border-black/[0.06] bg-white`}>
                 {/* Altura inteligente según el progreso del flujo (sin flechas).
@@ -1355,13 +1851,16 @@ export default function MandadoMapFlow() {
                     {/* touch-pan-y: en iOS/Android el gesto vertical se atribuye
                         explícitamente a este contenedor (scroll del panel) y no se
                         traba ni lo toma el mapa de fondo. */}
-                    <div className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain px-4 pb-4 pt-1">
+                    {/* En "Detalles del envío" las tarjetas van de borde a borde:
+                        el bloque no lleva relleno horizontal para que ocupen todo
+                        el ancho de la hoja. */}
+                    <div className={`min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain pb-4 pt-1 ${progress === "confirm" && confirmStep === 1 ? "px-0" : "px-4"}`}>
                       <motion.div
                         key={progress}
                         initial={{ opacity: 0, y: 10 }}
                         animate={{ opacity: 1, y: 0 }}
                         transition={{ duration: 0.22, ease: "easeOut" }}
-                        className="space-y-3"
+                        className={progress === "confirm" && confirmStep === 1 ? "" : "space-y-3"}
                       >
                       {progress !== "confirm" ? (
                         <p className="text-center text-[11px] font-bold uppercase tracking-wide text-gray-500">
@@ -1455,9 +1954,11 @@ export default function MandadoMapFlow() {
                       </Card>
                       )}
 
-                      {/* 3. Artículo (solo al confirmar) */}
+                      {/* 3. Artículo (solo al confirmar). Va de borde a borde y
+                          sin caja interior: solo una línea que lo separa del
+                          siguiente bloque. */}
                       {progress === "confirm" && confirmStep === 1 && (
-                      <Card>
+                      <section className="border-b border-gray-200 bg-white px-4 py-4">
                         <div className="mb-2 flex items-center gap-2.5">
                           <div className="flex h-8 w-8 items-center justify-center bg-gray-100">
                             <Package className="h-4 w-4 text-[#09193B]" />
@@ -1479,7 +1980,7 @@ export default function MandadoMapFlow() {
                             ? "Cuéntale al repartidor qué llevará y cómo debe manejarlo."
                             : "Escribe productos, cantidades y cualquier indicación útil. Te confirmamos el total antes de comprar."}
                         </p>
-                      </Card>
+                      </section>
                       )}
 
                       {/* Detalles OPCIONALES — progressive disclosure: cada
@@ -1487,14 +1988,16 @@ export default function MandadoMapFlow() {
                           se despliega EN LÍNEA, justo debajo de la opción. El `+`
                           activa la función directamente (sin paso "Activar"). */}
                       {progress === "confirm" && confirmStep === 1 && (
-                      <Card>
+                      <section className="bg-white px-4 py-4">
                         <h3 className="text-sm font-black text-[#09193B]">
                           ¿Quieres agregar algún detalle?
                         </h3>
                         <p className="mt-0.5 text-xs leading-5 text-gray-500">
                           Opcional. Si no necesitas nada de esto, puedes continuar.
                         </p>
-                        <div className="mt-3 space-y-2">
+                        {/* Una sola lista con líneas separadoras: cada opción
+                            es una fila, no una caja dentro de otra caja. */}
+                        <div className="mt-2 divide-y divide-gray-200 border-t border-gray-200">
                           {/* Instrucciones: el `+` despliega los campos aquí mismo. */}
                           <OptionalOption
                             icon={Navigation}
@@ -1503,7 +2006,7 @@ export default function MandadoMapFlow() {
                             active={instructionsOpen}
                             onClick={() => setInstructionsOpen((open) => !open)}
                           >
-                            <div className="space-y-3 border-t border-gray-100 px-3 pb-3 pt-3">
+                            <div className="space-y-3 pb-3">
                               <div>
                                 <label className={labelCls} htmlFor="origin-reference">
                                   {isPickup ? "Recolección" : "Compra"}{" "}
@@ -1541,27 +2044,24 @@ export default function MandadoMapFlow() {
                           </OptionalOption>
 
                           {/* Proteger la entrega: el `+` activa la función y muestra
-                              el NIP y los datos del destinatario en el acto. */}
+                              una sola elección: quién recibe el código. */}
                           <OptionalOption
                             icon={ShieldCheck}
                             label="Proteger la entrega"
-                            hint="Pide un código (NIP) al entregar."
+                            hint="El repartidor pide un código al entregar."
                             active={pinEnabled}
                             onClick={() => setPinEnabled((value) => !value)}
                           >
-                            <div className="space-y-3 border-t border-gray-100 px-3 pb-3 pt-3">
-                              <div className="bg-gray-50 px-3.5 py-3">
-                                <p className="text-xs leading-5 text-gray-600">
-                                  {nipToSender || !recipientWhatsAppDeclared
-                                    ? "El código de entrega llegará a tu WhatsApp y tú se lo das al repartidor."
-                                    : "El código de entrega llegará al WhatsApp del destinatario para confirmar la entrega."}
-                                </p>
-                              </div>
-                              <div className="space-y-1.5">
-                                <p className="text-[11px] font-black uppercase tracking-wide text-gray-500">Datos del destinatario</p>
-                                {recipientFieldsNode}
-                              </div>
+                            <div className="space-y-3 pb-3">
                               {nipControlsNode}
+                              {recipientGetsCode && (
+                                <div className="space-y-1.5">
+                                  {recipientFieldsNode}
+                                  <p className="text-[11px] leading-4 text-gray-500">
+                                    Necesitamos su nombre y su WhatsApp.
+                                  </p>
+                                </div>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => setPinEnabled(false)}
@@ -1572,26 +2072,26 @@ export default function MandadoMapFlow() {
                             </div>
                           </OptionalOption>
 
-                          {/* Avisar al destinatario: el `+` activa el aviso y muestra
-                              los datos que necesita. */}
-                          <OptionalOption
-                            icon={Phone}
-                            label="Avisar al destinatario"
-                            hint="Solo un aviso por WhatsApp, sin código."
-                            active={notifyActive}
-                            onClick={() => setNotifyActive((value) => !value)}
-                          >
-                            <div className="space-y-3 border-t border-gray-100 px-3 pb-3 pt-3">
-                              <p className="text-xs leading-5 text-gray-500">
-                                {pinEnabled
-                                  ? "Solo avisaremos por WhatsApp cuando el repartidor vaya en camino. El código de la entrega protegida no cambia."
-                                  : "Le enviaremos un aviso por WhatsApp cuando el repartidor vaya en camino."}
-                              </p>
-                              {!pinEnabled && recipientFieldsNode}
-                            </div>
-                          </OptionalOption>
+                          {/* Avisar a quien recibe: solo cuando no hay código de por
+                              medio, para no mezclar dos funciones. */}
+                          {!pinEnabled && (
+                            <OptionalOption
+                              icon={Phone}
+                              label="Avisar a quien recibe"
+                              hint="Le avisamos cuando llegue el repartidor."
+                              active={notifyActive}
+                              onClick={() => setNotifyActive((value) => !value)}
+                            >
+                              <div className="space-y-3 pb-3">
+                                <p className="text-xs leading-5 text-gray-500">
+                                  Le enviaremos un aviso por WhatsApp cuando llegue el repartidor.
+                                </p>
+                                {recipientFieldsNode}
+                              </div>
+                            </OptionalOption>
+                          )}
                         </div>
-                      </Card>
+                      </section>
                       )}
 
                       {progress === "confirm" && confirmStep === 2 && origin && destination && (
@@ -1626,7 +2126,7 @@ export default function MandadoMapFlow() {
                             </div>
                             {pinEnabled && (
                               <div className="bg-gray-50 px-3.5 py-3 text-xs text-[#09193B]">
-                                Entrega segura activada{nipChannel === "recipient" ? " · NIP para el destinatario" : " · NIP para ti"}
+                                Protección activada · el código {nipChannel === "recipient" ? "le llega a quien recibe" : "te llega a ti"}
                               </div>
                             )}
                           </div>
@@ -1768,15 +2268,13 @@ function OptionalOption({
   children?: React.ReactNode;
 }) {
   return (
-    <div className={`border-2 transition-colors ${active ? "border-[#eb1902]" : "border-gray-200"}`}>
+    <div>
       <button
         type="button"
         onClick={onClick}
         aria-pressed={active}
         aria-expanded={active}
-        className={`flex w-full items-center gap-3 p-3 text-left transition ${
-          active ? "bg-[#eb1902]/[0.04]" : "bg-white hover:bg-gray-50"
-        }`}
+        className="flex w-full items-center gap-3 py-3 text-left transition active:opacity-70"
       >
         <span
           className={`flex h-8 w-8 shrink-0 items-center justify-center ${
@@ -1818,27 +2316,6 @@ function OptionalOption({
   );
 }
 
-function ModernSwitch({ checked, onChange, label }: { checked: boolean; onChange: (next: boolean) => void; label: string }) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      onClick={() => onChange(!checked)}
-      className={`relative h-7 w-12 shrink-0 rounded-full transition-colors duration-300 ${
-        checked ? "bg-[#eb1902]" : "bg-gray-300"
-      }`}
-    >
-      <motion.span
-        layout
-        transition={{ type: "spring", stiffness: 600, damping: 34 }}
-        className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow ${checked ? "left-[22px]" : "left-0.5"}`}
-      />
-    </button>
-  );
-}
-
 function AddressSummaryRow({
   label,
   icon: Icon,
@@ -1857,7 +2334,7 @@ function AddressSummaryRow({
       </div>
       <div className="min-w-0 flex-1">
         <p className="text-[11px] font-bold uppercase tracking-wide text-gray-500">{label}</p>
-        <p className="truncate text-sm font-semibold text-[#09193B]">{point.label}</p>
+        <p className="line-clamp-2 text-sm font-semibold leading-5 text-[#09193B]">{point.label}</p>
       </div>
       <button
         type="button"

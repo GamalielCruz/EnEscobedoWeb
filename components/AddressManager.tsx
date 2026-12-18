@@ -17,6 +17,7 @@ export function AddressManager({
   onSelect,
   autoOpenForm = false,
   hideListTitle = false,
+  variant = "default",
 }: {
   userId: string;
   /** Se llama después de marcar una dirección como actual (checkout). */
@@ -25,6 +26,8 @@ export function AddressManager({
   autoOpenForm?: boolean;
   /** El contenedor ya rotula la sección (p. ej. /mi-perfil). */
   hideListTitle?: boolean;
+  /** Presentación plana, sin cajas anidadas (p. ej. /mi-perfil). */
+  variant?: "default" | "flat";
 }) {
   const { addresses, active, loading, error, choose, save, remove, activate } = useUserAddresses(userId);
   const [editing, setEditing] = useState<CustomerAddress | null | "new">(
@@ -56,11 +59,11 @@ export function AddressManager({
   };
 
   const renderList = () => (
-    <div className="divide-y divide-gray-200 border-2 border-gray-200">
+    <div className={variant === "flat" ? "divide-y divide-gray-100" : "divide-y divide-gray-200 border-2 border-gray-200"}>
       {addresses.map((address) => {
         const isActive = active?.id === address.id;
         return (
-          <div key={address.id} className={`flex items-center gap-3 p-3 ${isActive ? "bg-rose-50" : "bg-white"}`}>
+          <div key={address.id} className={`flex items-center gap-3 ${variant === "flat" ? "py-3" : "p-3"} ${isActive && variant !== "flat" ? "bg-rose-50" : variant === "flat" ? "" : "bg-white"}`}>
             <MapPin className={`h-5 w-5 shrink-0 ${isActive ? "text-[#eb1901]" : "text-gray-400"}`} />
             <button className="min-w-0 flex-1 text-left" onClick={() => void handleChoose(address)}>
               <span className="block truncate text-sm font-semibold text-gray-900">
@@ -103,7 +106,7 @@ export function AddressManager({
         <button
           type="button"
           onClick={() => setEditing(editing === "new" ? null : "new")}
-          className="flex w-full items-center gap-3 border-2 border-dashed border-gray-300 bg-white px-3 py-2.5 text-[11px] font-black uppercase tracking-wide text-[#09193B] transition-colors hover:border-[#EB1902] hover:bg-[#fff8f7]"
+          className={`flex items-center gap-2 text-xs font-bold text-[#09193B] transition-colors hover:text-[#EB1902] ${variant === "flat" ? "py-2.5" : "w-full border-2 border-dashed border-gray-300 bg-white px-3 py-2.5 text-[11px] uppercase tracking-wide hover:border-[#EB1902] hover:bg-[#fff8f7]"}`}
         >
           <Plus className="h-4 w-4 text-[#EB1902]" />
           {editing === "new" ? "Cancelar" : "Agregar dirección"}
@@ -137,13 +140,13 @@ export function AddressManager({
           {addresses.length > 0 ? (
             renderList()
           ) : (
-            <p className="border-2 border-dashed border-gray-300 bg-white p-5 text-center text-xs text-gray-500">
+            <p className={variant === "flat" ? "py-4 text-sm text-gray-500" : "border-2 border-dashed border-gray-300 bg-white p-5 text-center text-xs text-gray-500"}>
               Aún no has agregado una dirección.
             </p>
           )}
           {addresses.length > 0 && (
-            <p className="mt-2 text-center text-[11px] text-gray-400">
-              Toca una dirección para usarla como tu dirección actual.
+            <p className="mt-2 text-xs text-gray-500">
+              Selecciona una dirección para usarla en tu próximo pedido.
             </p>
           )}
         </section>

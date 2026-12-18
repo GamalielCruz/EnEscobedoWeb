@@ -38,6 +38,8 @@ export type OrderTrackingInput = {
   hasAssignedDriver?: boolean;
   mandadoPickupAtDoor?: boolean;
   mandadoEnRuta?: boolean;
+  /** Sello del repartidor al recoger el pedido en la tienda (restaurantes). */
+  driverPickupCompletedAt?: string | null;
 };
 
 const TERMINAL_CANCELLATIONS = new Set(["cancelled", "failed", "expired"]);
@@ -60,11 +62,15 @@ export function deriveCustomerPhase(order: OrderTrackingInput): CustomerTracking
   if (TERMINAL_CANCELLATIONS.has(orderStatus)) return "cancelled";
   if (TERMINAL_SUCCESS.has(orderStatus)) return "delivered";
 
+  const driverPickedUp = Boolean(order.driverPickupCompletedAt);
+
   if (orderStatus === "shipped") {
     // Mandado: mandadoEnRuta solo es válido tras recolección explícita.
     if (isMandado && order.mandadoEnRuta === true && order.mandadoPickupAtDoor === true) {
       return "en_route";
     }
+    // Restaurante: la recolección la confirma el repartidor en la app.
+    if (!isMandado && driverPickedUp) return "en_route";
     return "accepted";
   }
 
@@ -73,6 +79,7 @@ export function deriveCustomerPhase(order: OrderTrackingInput): CustomerTracking
       return "en_route";
     }
     if (isMandado && order.mandadoPickupAtDoor === true) return "pickup_arrival";
+    if (!isMandado && driverPickedUp) return "en_route";
     return "accepted";
   }
 

@@ -338,7 +338,7 @@ export function StoreProductsClient({
           baja por las secciones. */}
       <div
         data-category-filter
-        className="sticky z-30 bg-white pb-1 pt-1 transition-[top] duration-300 ease-in-out motion-reduce:transition-none"
+        className="sticky z-30 border-b border-gray-100 bg-white py-2 transition-[top] duration-300 ease-in-out motion-reduce:transition-none"
         style={{ top: `var(${HEADER_VAR}, ${DEFAULT_HEADER_PX}px)` }}
       >
         {enableCatalogFallback ? (

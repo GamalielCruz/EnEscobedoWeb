@@ -26,9 +26,6 @@ import {
   DashboardDescription,
   DashboardEmptyState,
   DashboardEyebrow,
-  DashboardPanel,
-  DashboardPanelBody,
-  DashboardPanelHeader,
   DashboardStatusPill,
   DashboardTitle,
 } from "./dashboard.design";
@@ -201,8 +198,8 @@ export function DashboardProductsSection({
 
   return (
     <>
-      <DashboardPanel>
-        <DashboardPanelHeader align="spread" className="gap-4">
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-end justify-between gap-3 border-b-2 border-gray-200 pb-2">
           <div>
             <DashboardEyebrow>Catalogo</DashboardEyebrow>
             <DashboardTitle className="mt-1">Productos</DashboardTitle>
@@ -266,9 +263,9 @@ export function DashboardProductsSection({
               Agregar producto
             </Button>
           </div>
-        </DashboardPanelHeader>
+        </div>
 
-        <DashboardPanelBody className="space-y-4">
+        <div className="space-y-4">
           {isCategoryOrdering ? (
             <div className="border-2 border-[#09193B]/15 bg-[#f7f8fb] p-3 sm:p-4">
               <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -415,8 +412,8 @@ export function DashboardProductsSection({
               ))}
             </div>
           )}
-        </DashboardPanelBody>
-      </DashboardPanel>
+        </div>
+      </section>
 
       <ProductEditorDialog
         open={modalOpen}

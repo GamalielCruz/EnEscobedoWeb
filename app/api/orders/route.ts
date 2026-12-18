@@ -16,6 +16,11 @@ export async function GET() {
     status: String(order.status ?? "pending"),
     updatedAt: String(order.updatedAt ?? order.orderDate ?? ""),
     isClickCollect: Boolean(order.isClickCollect),
+    pickedUp: Boolean(
+      order.driverPickupCompletedAt ||
+        order.pickedUpAt ||
+        (order.serviceKind === "mandado" && order.mandadoEnRuta === true)
+    ),
   }));
 
   return NextResponse.json(

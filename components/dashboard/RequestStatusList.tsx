@@ -4,9 +4,6 @@ import {
   DashboardDescription,
   DashboardEmptyState,
   DashboardEyebrow,
-  DashboardPanel,
-  DashboardPanelBody,
-  DashboardPanelHeader,
   DashboardStatusPill,
   DashboardTitle,
 } from "./dashboard.design";
@@ -37,13 +34,13 @@ export function RequestStatusList({
   items,
 }: RequestStatusListProps) {
   return (
-    <DashboardPanel>
-      <DashboardPanelHeader>
+    <section className="space-y-3">
+      <div>
         <DashboardEyebrow>Workflow</DashboardEyebrow>
         <DashboardTitle className="text-[17px]">{title}</DashboardTitle>
         <DashboardDescription>{description}</DashboardDescription>
-      </DashboardPanelHeader>
-      <DashboardPanelBody className="space-y-3">
+      </div>
+      <div className="space-y-3">
         {items.length === 0 ? (
           <DashboardEmptyState title="Sin movimientos" description={emptyMessage} />
         ) : (
@@ -52,7 +49,7 @@ export function RequestStatusList({
             return (
               <div
                 key={item.id}
-                className="relative border-2 border-gray-200 bg-[#fafafa] px-4 py-3"
+                className="relative border-2 border-gray-200 bg-white px-4 py-3"
               >
                 <div className="absolute left-4 top-4 h-2 w-2 bg-[#09193B]" />
                 <div className="ml-5 flex flex-wrap items-start justify-between gap-3">
@@ -85,7 +82,7 @@ export function RequestStatusList({
             );
           })
         )}
-      </DashboardPanelBody>
-    </DashboardPanel>
+      </div>
+    </section>
   );
 }

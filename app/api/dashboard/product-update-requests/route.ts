@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { writeClient } from "@/sanity/lib/client";
 import { isAdminUser } from "@/lib/admin";
+import { hasEmptyProductOptionLabels } from "@/lib/product-option-validation";
 
 const OWNED_STORES_QUERY = `*[_type == "affiliateStore" && ownerClerkUserId == $userId] { _id }`;
 const PRODUCT_STORE_QUERY = `*[_type == "product" && _id == $productId][0]{
@@ -86,6 +87,15 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const { productId, changes } = body;
     if (!productId || !changes) return NextResponse.json({ error: "productId y changes son requeridos" }, { status: 400 });
+    if (
+      Object.prototype.hasOwnProperty.call(changes, "optionGroups") &&
+      hasEmptyProductOptionLabels(changes.optionGroups)
+    ) {
+      return NextResponse.json(
+        { error: "Todas las opciones de personalización deben tener nombre" },
+        { status: 400, headers: { "X-Request-Id": requestId } }
+      );
+    }
 
     const product = await writeClient.fetch<{ _id: string; storeId?: string } | null>(
       PRODUCT_STORE_QUERY,

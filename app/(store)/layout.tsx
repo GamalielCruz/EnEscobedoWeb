@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { Header } from "@/components/Header";
+import { MobileTabBar } from "@/components/MobileTabBar";
 import { draftMode } from "next/headers";
 import { VisualEditing } from "next-sanity";
 import { DisableDraftMode } from "@/components/DisableDraftMode";
@@ -42,6 +43,9 @@ export default async function StoreLayout({
         {children}
       </main>
       <Footer />
+      <Suspense fallback={null}>
+        <MobileTabBar />
+      </Suspense>
       <CookieConsent variant="mini"/>
     </>
   );

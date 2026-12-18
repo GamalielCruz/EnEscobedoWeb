@@ -4,6 +4,7 @@ import * as React from "react";
 import { useUser } from "@clerk/nextjs";
 
 import { useOrderNotifications } from "@/hooks/useOrderNotifications";
+import { hasEmptyProductOptionLabels } from "@/lib/product-option-validation";
 
 import { finalStatuses } from "./dashboard.constants";
 import type {
@@ -368,7 +369,12 @@ export function useDashboardData() {
 
   const submitProduct = React.useCallback(
     async ({ editingProductId, formState }: SubmitProductPayload) => {
-      if (!selectedStoreId || !formState.name.trim() || !formState.price) return false;
+      if (
+        !selectedStoreId ||
+        !formState.name.trim() ||
+        !formState.price ||
+        hasEmptyProductOptionLabels(formState.optionGroups)
+      ) return false;
 
       const descriptionBlocks = formState.description.trim()
         ? [

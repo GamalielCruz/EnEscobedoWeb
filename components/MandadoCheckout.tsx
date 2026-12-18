@@ -14,6 +14,10 @@ type CheckoutStep = 1 | 2 | 3;
 
 const STEP_STORAGE_KEY = "mandadoCheckoutStep";
 const STRIPE_SESSION_KEY = "mandadoStripeSession";
+// Marca que el cliente vuelve del pago con tarjeta. Sin esta marca el
+// checkout empieza SIEMPRE en el paso 1, aunque quede un paso guardado de
+// una compra anterior en la misma sesión.
+const RETURN_FROM_PAYMENT_KEY = "mandadoCheckoutReturn";
 
 /** Campo de WhatsApp con prefijo +52 en bloque navy: mismo componente visual
  *  que el checkout de restaurantes (/basket). */
@@ -170,7 +174,14 @@ export default function MandadoCheckout({ draft }: { draft: MandadoDraft | null 
   }, [user?.publicMetadata?.phone]);
 
   // Si el cliente vuelve del pago con tarjeta, aterriza en el paso de pago.
+  // En cualquier otro caso se empieza por el paso 1: el paso guardado de una
+  // compra anterior no debe saltar los primeros pasos.
   useEffect(() => {
+    if (!sessionStorage.getItem(RETURN_FROM_PAYMENT_KEY)) {
+      setStep(1);
+      return;
+    }
+    sessionStorage.removeItem(RETURN_FROM_PAYMENT_KEY);
     const saved = Number(sessionStorage.getItem(STEP_STORAGE_KEY));
     if (saved === 2 || saved === 3) setStep(saved);
   }, []);
@@ -387,7 +398,7 @@ export default function MandadoCheckout({ draft }: { draft: MandadoDraft | null 
               <p className="mt-1.5 text-[11px] text-gray-500">Aquí llegan las actualizaciones.</p>
 
               <div className="mt-4 border-t-2 border-gray-100 pt-4">
-                <Label>Destinatario{pinEnabled ? "" : " (opcional)"}</Label>
+                <Label>Datos de quien recibe{pinEnabled && nipTarget === "recipient" ? "" : " (opcional)"}</Label>
                 <div className="mt-2 space-y-2">
                   <input
                     value={recipientName}
@@ -409,15 +420,15 @@ export default function MandadoCheckout({ draft }: { draft: MandadoDraft | null 
                   <p className="mt-1 text-[11px] text-gray-500">El repartidor lo pedirá al entregar.</p>
                   <div className="mt-2 space-y-2">
                     <NipOption
-                      title="Al destinatario"
-                      hint={recipientIdentified ? "Se lo pediremos a quien recibe." : "Escribe nombre y teléfono."}
+                      title="A quien recibe"
+                      hint={recipientIdentified ? "Le llega a su WhatsApp." : "Escribe su nombre y WhatsApp."}
                       active={nipTarget === "recipient" && recipientIdentified}
                       disabled={!recipientIdentified}
                       onClick={() => setNipTarget("recipient")}
                     />
                     <NipOption
                       title="A mí"
-                      hint="Llega a tu WhatsApp y tú lo compartes."
+                      hint="Te llega a tu WhatsApp."
                       active={nipTarget === "sender" || !recipientIdentified}
                       onClick={() => setNipTarget("sender")}
                     />

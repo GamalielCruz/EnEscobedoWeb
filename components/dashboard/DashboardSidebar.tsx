@@ -37,14 +37,9 @@ export function DashboardSidebar({
         )}
       >
         <div className="mb-5 flex items-center justify-between border-b-2 border-gray-200 px-4 py-4">
-          <div className="space-y-1">
-            <p className="text-[11px] font-black uppercase tracking-[0.22em] text-[#EB1902]">
-              ElMenu.site
-            </p>
-            <h2 className="text-[15px] font-black tracking-tight text-[#09193B]">
-              Operacion de tienda
-            </h2>
-          </div>
+          <h2 className="text-[15px] font-black tracking-tight text-[#09193B]">
+            Mi tienda
+          </h2>
           <button
             type="button"
             className="rounded-none p-2 text-gray-500 hover:bg-gray-100 md:hidden"
@@ -89,14 +84,6 @@ export function DashboardSidebar({
           })}
         </nav>
 
-        <div className="mt-auto m-3 border-2 border-gray-200 bg-[#fafafa] px-4 py-3">
-          <p className="text-[11px] font-black uppercase tracking-[0.14em] text-gray-500">
-            Panel
-          </p>
-          <p className="mt-1.5 text-[13px] font-semibold leading-5 text-[#09193B]">
-            Gestion diaria, cambios y seguimiento sin salir del dashboard.
-          </p>
-        </div>
       </aside>
     </>
   );

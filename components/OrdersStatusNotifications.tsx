@@ -11,6 +11,7 @@ type OrderNotificationItem = {
   status: string;
   updatedAt: string;
   isClickCollect: boolean;
+  pickedUp?: boolean;
 };
 
 type BeforeInstallPromptEvent = Event & {
@@ -34,9 +35,14 @@ const statusLabels: Record<string, string> = {
   expired: "Expirado",
 };
 
-function getStatusLabel(status: string, isClickCollect: boolean) {
+function getStatusLabel(status: string, isClickCollect: boolean, pickedUp = false) {
   if (status === "ready_for_pickup" && !isClickCollect) {
     return "En camino";
+  }
+
+  const terminal = ["completed", "delivered", "picked_up", "cancelled", "failed", "expired"];
+  if (pickedUp && !terminal.includes(status)) {
+    return "Recogido, en camino";
   }
 
   return statusLabels[status] ?? "Actualizado";
@@ -69,7 +75,7 @@ async function registerServiceWorker() {
 
 async function showOrderNotification(order: OrderNotificationItem) {
   const title = `Pedido #${order.orderNumber}`;
-  const body = `Estado: ${getStatusLabel(order.status, order.isClickCollect)}`;
+  const body = `Estado: ${getStatusLabel(order.status, order.isClickCollect, order.pickedUp)}`;
 
   if ("serviceWorker" in navigator) {
     const registration = await navigator.serviceWorker.getRegistration();

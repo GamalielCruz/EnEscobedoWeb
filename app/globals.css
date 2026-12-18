@@ -382,6 +382,23 @@
   }
 }
 
+/* Tab bar móvil: reserva espacio al final de la página y mantiene los avisos
+   flotantes (cookies) por encima de la barra. */
+@media (max-width: 1023px) {
+  body.has-mobile-tabbar {
+    padding-bottom: calc(5.25rem + env(safe-area-inset-bottom));
+  }
+  body.has-mobile-tabbar .cookie-consent-fixed {
+    bottom: calc(5.25rem + env(safe-area-inset-bottom)) !important;
+  }
+  body.has-mobile-tabbar .basket-checkout-bar {
+    bottom: calc(6rem + env(safe-area-inset-bottom)) !important;
+  }
+  body.has-basket-checkout.has-mobile-tabbar .cookie-consent-fixed {
+    bottom: calc(12rem + env(safe-area-inset-bottom)) !important;
+  }
+}
+
 /* Safari en iPhone amplía la página al enfocar campos menores de 16 px y no
    siempre restablece el zoom. En móvil mantenemos ese mínimo solo en controles
    de captura; los textos y el diseño general conservan su escala habitual. */

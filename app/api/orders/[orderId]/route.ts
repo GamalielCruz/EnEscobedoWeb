@@ -44,6 +44,7 @@ const TRACKING_QUERY = `*[_type == "order" && !(_id in path('drafts.**')) && (_i
   "hasAssignedDriver": defined(repartidorAsignado),
   mandadoPickupAtDoor,
   mandadoEnRuta,
+  driverPickupCompletedAt,
   preparationStatus,
   readyAt,
   pickedUpAt,
@@ -99,6 +100,7 @@ type TrackingDoc = {
   hasAssignedDriver?: boolean;
   mandadoPickupAtDoor?: boolean;
   mandadoEnRuta?: boolean;
+  driverPickupCompletedAt?: string | null;
   preparationStatus?: string;
   readyAt?: string;
   pickedUpAt?: string;
@@ -330,6 +332,7 @@ export async function GET(
     hasAssignedDriver: order.hasAssignedDriver,
     mandadoPickupAtDoor: order.mandadoPickupAtDoor,
     mandadoEnRuta: order.mandadoEnRuta,
+    driverPickupCompletedAt: order.driverPickupCompletedAt,
   });
 
   const payload = buildPayload(order, phase, false);
@@ -370,6 +373,7 @@ export async function DELETE(
     hasAssignedDriver: order.hasAssignedDriver,
     mandadoPickupAtDoor: order.mandadoPickupAtDoor,
     mandadoEnRuta: order.mandadoEnRuta,
+    driverPickupCompletedAt: order.driverPickupCompletedAt,
   });
 
   const reason = String((await request.json().catch(() => ({})))?.reason ?? "customer_cancelled").slice(0, 200);

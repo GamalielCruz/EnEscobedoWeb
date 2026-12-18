@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { revalidatePath } from "next/cache";
 import { writeClient } from "@/sanity/lib/client";
+import { hasEmptyProductOptionLabels } from "@/lib/product-option-validation";
 
 const OWNED_STORES_QUERY = `*[_type == "affiliateStore" && ownerClerkUserId == $userId] { _id }`;
 const STORE_CATEGORY_IDS_QUERY = `*[_type == "category" && _id in $categoryIds &&
@@ -121,6 +122,12 @@ export async function POST(request: NextRequest) {
     if (!name || price == null || !storeId) {
       return NextResponse.json(
         { error: "Nombre, precio y storeId son requeridos" },
+        { status: 400 }
+      );
+    }
+    if (hasEmptyProductOptionLabels(optionGroups)) {
+      return NextResponse.json(
+        { error: "Todas las opciones de personalización deben tener nombre" },
         { status: 400 }
       );
     }

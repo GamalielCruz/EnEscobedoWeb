@@ -14,9 +14,6 @@ import { MAPBOX_DEFAULT_CENTER, mapboxReverseGeocode, type MapboxPoint } from "@
 import {
   DashboardDescription,
   DashboardEyebrow,
-  DashboardPanel,
-  DashboardPanelBody,
-  DashboardPanelHeader,
   DashboardStatusPill,
   DashboardTitle,
 } from "./dashboard.design";
@@ -209,29 +206,27 @@ export function DashboardStoreSection({
 
   return (
     <div className="space-y-5">
-      <DashboardPanel tone="subtle">
-        <DashboardPanelBody className="flex flex-col gap-3 py-3 md:flex-row md:items-center md:justify-between">
-          <div>
-            <DashboardEyebrow>Configuracion</DashboardEyebrow>
-            <DashboardTitle className="mt-1 text-[17px]">Mi tienda</DashboardTitle>
-            <DashboardDescription className="mt-1">
-              Agrupa datos operativos, disponibilidad y delivery antes de enviar cambios al administrador.
-            </DashboardDescription>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <DashboardStatusPill tone={draftOperationalState.effectiveIsOpen ? "success" : "danger"}>
-              {draftOperationalState.effectiveIsOpen ? "Abierta" : "Cerrada"}
-              {draft.manualOperationalStatus === "auto" ? " · horario" : " · manual"}
-            </DashboardStatusPill>
-            <DashboardStatusPill tone={draft.highDemandMode ? "warning" : "neutral"}>
-              {draft.highDemandMode ? "Alta demanda" : "Operacion normal"}
-            </DashboardStatusPill>
-            <DashboardStatusPill tone="neutral">
-              {storeRequests.filter((request) => request.status === "pending").length} pendientes
-            </DashboardStatusPill>
-          </div>
-        </DashboardPanelBody>
-      </DashboardPanel>
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b-2 border-gray-200 pb-2">
+        <div>
+          <DashboardEyebrow>Configuracion</DashboardEyebrow>
+          <DashboardTitle className="mt-1 text-[17px]">Mi tienda</DashboardTitle>
+          <DashboardDescription className="mt-1">
+            Agrupa datos operativos, disponibilidad y delivery antes de enviar cambios al administrador.
+          </DashboardDescription>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <DashboardStatusPill tone={draftOperationalState.effectiveIsOpen ? "success" : "danger"}>
+            {draftOperationalState.effectiveIsOpen ? "Abierta" : "Cerrada"}
+            {draft.manualOperationalStatus === "auto" ? " · horario" : " · manual"}
+          </DashboardStatusPill>
+          <DashboardStatusPill tone={draft.highDemandMode ? "warning" : "neutral"}>
+            {draft.highDemandMode ? "Alta demanda" : "Operacion normal"}
+          </DashboardStatusPill>
+          <DashboardStatusPill tone="neutral">
+            {storeRequests.filter((request) => request.status === "pending").length} pendientes
+          </DashboardStatusPill>
+        </div>
+      </div>
 
       {message ? (
         <div className="border-2 border-[#20096F]/20 bg-[#eff2ff] px-4 py-3 text-sm font-semibold text-[#20096F]">
@@ -239,14 +234,14 @@ export function DashboardStoreSection({
         </div>
       ) : null}
 
-      <div className="grid gap-4 xl:grid-cols-2">
-        <DashboardPanel>
-          <DashboardPanelHeader>
+      <div className="grid gap-6 xl:grid-cols-2">
+        <section className="space-y-4">
+          <div className="border-b-2 border-gray-200 pb-2">
             <DashboardEyebrow>Perfil</DashboardEyebrow>
             <DashboardTitle className="text-[17px]">Informacion general</DashboardTitle>
             <DashboardDescription>Datos visibles y operativos del negocio.</DashboardDescription>
-          </DashboardPanelHeader>
-          <DashboardPanelBody className="space-y-4">
+          </div>
+          <div className="space-y-4">
             <div>
               <Label className="text-[11px] font-black uppercase tracking-[0.14em] text-gray-500">
                 Nombre de la tienda
@@ -442,16 +437,16 @@ export function DashboardStoreSection({
                 </p>
               ) : null}
             </div>
-          </DashboardPanelBody>
-        </DashboardPanel>
+          </div>
+        </section>
 
-        <DashboardPanel>
-          <DashboardPanelHeader>
+        <section className="space-y-4">
+          <div className="border-b-2 border-gray-200 pb-2">
             <DashboardEyebrow>Operacion</DashboardEyebrow>
             <DashboardTitle className="text-[17px]">Servicio y delivery</DashboardTitle>
             <DashboardDescription>Disponibilidad, tipos de servicio y parametros de entrega.</DashboardDescription>
-          </DashboardPanelHeader>
-          <DashboardPanelBody className="space-y-4">
+          </div>
+          <div className="space-y-4">
             <div className="grid gap-3 md:grid-cols-2">
               <div className="border-2 border-gray-200 bg-[#fafafa] px-3 py-3">
                 <p className="text-sm font-medium text-gray-900">Estado de la tienda</p>
@@ -667,34 +662,30 @@ export function DashboardStoreSection({
                 {submitting ? "Enviando..." : "Solicitar cambios"}
               </Button>
             </div>
-          </DashboardPanelBody>
-        </DashboardPanel>
+          </div>
+        </section>
       </div>
 
       {storeConfig?.hasOwnDelivery ? (
-        <DashboardPanel>
-          <DashboardPanelBody className="py-5">
-            <DeliveryZonesAdmin
-              storeId={storeConfig._id}
-              simple
-              center={
-                typeof storeConfig.coordinates?.latitude === "number" &&
-                typeof storeConfig.coordinates?.longitude === "number"
-                  ? { lat: storeConfig.coordinates.latitude, lng: storeConfig.coordinates.longitude }
-                  : undefined
-              }
-            />
-          </DashboardPanelBody>
-        </DashboardPanel>
+        <DeliveryZonesAdmin
+          storeId={storeConfig._id}
+          simple
+          center={
+            typeof storeConfig.coordinates?.latitude === "number" &&
+            typeof storeConfig.coordinates?.longitude === "number"
+              ? { lat: storeConfig.coordinates.latitude, lng: storeConfig.coordinates.longitude }
+              : undefined
+          }
+        />
       ) : null}
 
-      <DashboardPanel>
-        <DashboardPanelHeader>
+      <section className="space-y-4">
+        <div className="border-b-2 border-gray-200 pb-2">
           <DashboardEyebrow>Horarios</DashboardEyebrow>
           <DashboardTitle className="text-[17px]">Disponibilidad semanal</DashboardTitle>
           <DashboardDescription>Define los horarios operativos por dia y mantenlos claros para el admin.</DashboardDescription>
-        </DashboardPanelHeader>
-        <DashboardPanelBody className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+        </div>
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
           {weekdays.map((day) => (
             <div key={day.key}>
               <Label className="text-[11px] font-black uppercase tracking-[0.14em] text-gray-500">
@@ -715,18 +706,18 @@ export function DashboardStoreSection({
               />
             </div>
           ))}
-        </DashboardPanelBody>
-      </DashboardPanel>
+        </div>
+      </section>
 
-      <DashboardPanel>
-        <DashboardPanelHeader>
+      <section className="space-y-4">
+        <div className="border-b-2 border-gray-200 pb-2">
           <DashboardEyebrow>Pedidos programados</DashboardEyebrow>
           <DashboardTitle className="text-[17px]">Preparación y límites</DashboardTitle>
           <DashboardDescription>
             Puedes reducir tus límites, pero el horario global de reparto siempre tiene prioridad.
           </DashboardDescription>
-        </DashboardPanelHeader>
-        <DashboardPanelBody className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        </div>
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
                         <label className="flex items-center gap-2 border-2 border-gray-200 p-3 text-sm font-semibold text-[#09193B]">
             <input
               type="checkbox"
@@ -764,8 +755,8 @@ export function DashboardStoreSection({
               />
             </label>
           ))}
-        </DashboardPanelBody>
-      </DashboardPanel>
+        </div>
+      </section>
 
       <RequestStatusList
         title="Historial de solicitudes"

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useUser } from "@clerk/nextjs";
-import { Loader2 } from "lucide-react";
+import { Loader2, MessageCircle } from "lucide-react";
 
 /**
  * Número de WhatsApp del cliente.
@@ -101,7 +101,7 @@ export function WhatsAppPhoneCard() {
   // Evita mostrar "sin número" mientras Clerk termina de hidratar la sesión.
   if (!isLoaded) {
     return (
-      <div className="flex items-center gap-3 border-2 border-gray-200 bg-white px-4 py-3">
+      <div className="flex items-center gap-3 py-3">
         <Loader2 className="h-4 w-4 animate-spin text-gray-400" />
         <span className="text-sm text-gray-500">Cargando tu WhatsApp…</span>
       </div>
@@ -115,7 +115,7 @@ export function WhatsAppPhoneCard() {
           event.preventDefault();
           void save();
         }}
-        className="space-y-3 border-2 border-gray-200 bg-white p-4"
+        className="space-y-4 py-3"
       >
         <label
           htmlFor="profile-whatsapp"
@@ -189,17 +189,15 @@ export function WhatsAppPhoneCard() {
 
   if (!hasConfirmedPhone) {
     return (
-      <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-dashed border-gray-300 px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 py-3">
         <div className="flex items-center gap-3">
-          <span className="text-lg" aria-hidden>
-            📱
-          </span>
-          <p className="text-sm font-semibold text-gray-800">Sin WhatsApp registrado</p>
+          <MessageCircle className="h-5 w-5 shrink-0 text-gray-400" aria-hidden />
+          <p className="text-sm font-medium text-gray-700">Sin WhatsApp registrado</p>
         </div>
         <button
           type="button"
           onClick={startEditing}
-          className="text-xs font-black uppercase tracking-wide text-[#EB1902] underline underline-offset-4"
+                      className="text-sm font-semibold text-[#09193B] underline underline-offset-4 hover:text-[#EB1902]"
         >
           Agregar
         </button>
@@ -209,16 +207,12 @@ export function WhatsAppPhoneCard() {
 
   return (
     <div className="space-y-2">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-emerald-200 bg-emerald-50 px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 py-3">
         <div className="flex items-center gap-3">
-          <span className="text-lg" aria-hidden>
-            📱
-          </span>
+          <MessageCircle className="h-5 w-5 shrink-0 text-emerald-600" aria-hidden />
           <div>
-            <p className="text-[11px] font-bold uppercase tracking-wide text-emerald-700">
-              WhatsApp confirmado
-            </p>
-            <p className="text-sm font-bold tracking-wide text-emerald-900">
+            <p className="text-xs font-medium text-gray-500">Número confirmado</p>
+            <p className="mt-0.5 text-sm font-semibold tracking-wide text-[#09193B]">
               {formatPhone(savedPhone)}
             </p>
           </div>
@@ -228,7 +222,7 @@ export function WhatsAppPhoneCard() {
             type="button"
             onClick={startEditing}
             disabled={deleting}
-            className="text-xs font-semibold text-emerald-700 underline underline-offset-2 transition-colors hover:text-emerald-900 disabled:opacity-50"
+            className="text-sm font-semibold text-[#09193B] underline underline-offset-2 transition-colors hover:text-[#EB1902] disabled:opacity-50"
           >
             Cambiar
           </button>
@@ -236,7 +230,7 @@ export function WhatsAppPhoneCard() {
             type="button"
             onClick={() => void remove()}
             disabled={deleting}
-            className="flex items-center gap-1 text-xs font-semibold text-[#EB1902] underline underline-offset-2 transition-colors hover:text-[#c11300] disabled:opacity-50"
+            className="flex items-center gap-1 text-sm font-medium text-gray-500 underline underline-offset-2 transition-colors hover:text-[#EB1902] disabled:opacity-50"
           >
             {deleting && <Loader2 className="h-3 w-3 animate-spin" />}
             Eliminar

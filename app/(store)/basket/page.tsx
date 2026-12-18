@@ -23,6 +23,8 @@ import { calculateOrderTotal, PLATFORM_SERVICE_FEE_MXN } from "@/lib/platform-se
 import { AddressSelector } from "@/components/AddressSelector";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { CustomerAddress as StoredCustomerAddress } from "@/lib/customer-address";
+import ProductSidebar from "@/components/ProductSidebar";
+import type { Product } from "@/sanity.types";
 
 /** Motocicleta: lucide no incluye un icono de moto en esta versión. Se usa el
  *  trazado de `motorbike` de Tabler (MIT), que comparte el mismo estilo de
@@ -214,6 +216,12 @@ const isVisibleBasketProduct = (product: any) => {
   return approvalStatus !== "pending" && approvalStatus !== "rejected" && product?.isVisible !== false;
 };
 
+const getBasketProductStoreId = (product: any): string =>
+  product?.affiliateStore?._ref || product?.affiliateStore?._id || "";
+
+const hasProductCustomization = (product: any) =>
+  Array.isArray(product?.optionGroups) && product.optionGroups.length > 0;
+
 function BasketPage() {
   const basketItems = useBasketStore((state) => state.items);
   const groupedItems = useMemo(() => basketItems.filter((item) => isVisibleBasketProduct(item.product)), [basketItems]);
@@ -263,12 +271,18 @@ function BasketPage() {
   // llega a su zona; así un carrito corto no genera scroll de más.
   const [needsCartBarSpace, setNeedsCartBarSpace] = useState(false);
 
+  useEffect(() => {
+    document.body.classList.add("has-basket-checkout");
+    return () => document.body.classList.remove("has-basket-checkout");
+  }, []);
+
   const [fulfillmentSelection, setFulfillmentSelection] = useState<FulfillmentSelection | null>(null);
   const [storeServiceTypes, setStoreServiceTypes] = useState<StoreServiceTypes | null>(null);
   const [refreshingAvailability, setRefreshingAvailability] = useState(false);
   const [hydratedDraftKey, setHydratedDraftKey] = useState<string | null>(null);
   const [addressDialogOpen, setAddressDialogOpen] = useState(false);
   const [changingAddress, setChangingAddress] = useState(false);
+  const [customizingProduct, setCustomizingProduct] = useState<Product | null>(null);
   const checkoutRef = useRef<any>(null);
   const stripeContainerRef = useRef<HTMLDivElement>(null);
   const cartListRef = useRef<HTMLDivElement>(null);
@@ -430,6 +444,17 @@ function BasketPage() {
   // Obtener el ID de la tienda de los productos en el carrito (si aplica)
 
   const cartStoreId = (groupedItems[0]?.product?.affiliateStore as any)?._ref || (groupedItems[0]?.product?.affiliateStore as any)?._id;
+  const closeCustomizationSidebar = useCallback(() => setCustomizingProduct(null), []);
+  const openProductInStore = (product: Product) => {
+    const slug = product.slug?.current;
+    if (!slug) return;
+    const storeId = getBasketProductStoreId(product) || cartStoreId;
+    if (storeId) {
+      router.push(`/store/${encodeURIComponent(storeId)}?product=${encodeURIComponent(slug)}`);
+      return;
+    }
+    router.push(`/product/${encodeURIComponent(slug)}`);
+  };
   const platformServiceFee = storeServiceTypes?.commercial?.serviceFee ?? PLATFORM_SERVICE_FEE_MXN;
   const onlinePaymentsEnabled = storeServiceTypes?.commercial?.onlinePaymentsEnabled !== false;
   useEffect(() => {
@@ -710,7 +735,7 @@ function BasketPage() {
       if (!list) return;
       const target = (list.lastElementChild as HTMLElement | null) ?? list;
       const listBottom = target.getBoundingClientRect().bottom + window.scrollY;
-      setNeedsCartBarSpace(listBottom > window.innerHeight - 170);
+      setNeedsCartBarSpace(listBottom > window.innerHeight - 260);
     };
 
     update();
@@ -722,32 +747,6 @@ function BasketPage() {
       window.clearTimeout(timer);
     };
   }, [isClient, step, groupedItems]);
-
-  // Entrega completa (dirección confirmada + sucursal + costo): pasar directo
-  // al pago. Antes se pedía un botón más de "Confirmar ubicación", que se
-  // sentía como confirmar la dirección por segunda vez.
-  const deliveryReadyForPayment = Boolean(
-    serviceType === "delivery" && customerAddress && selectedStore && shippingCost !== null
-  );
-  // Solo avanza cuando la entrega se completa estando ya en el paso 2. Si la
-  // dirección y el costo vienen restaurados de una compra anterior, el paso se
-  // muestra para revisarlo en lugar de saltar al pago como si ya estuviera
-  // confirmado en este pedido.
-  const autoPaymentRef = useRef(false);
-  useEffect(() => {
-    if (!deliveryReadyForPayment || changingAddress) {
-      autoPaymentRef.current = false;
-      return;
-    }
-    if (step !== 2) {
-      autoPaymentRef.current = true;
-      return;
-    }
-    if (autoPaymentRef.current) return;
-    autoPaymentRef.current = true;
-    setStepPreview(null);
-    setStep(3);
-  }, [deliveryReadyForPayment, step, changingAddress]);
 
   // La vista del paso abierto se cierra sola a los 4 s o al tocar fuera de los pasos.
   useEffect(() => {
@@ -1535,7 +1534,7 @@ function BasketPage() {
           <>
             <div
               ref={cartListRef}
-              className={`space-y-3 lg:pb-0 ${needsCartBarSpace ? "pb-32" : "pb-0"}`}
+              className={`space-y-3 lg:pb-0 ${needsCartBarSpace ? "pb-60" : "pb-0"}`}
             >
               {groupedItems.map((item, index) => (
                 <div
@@ -1545,7 +1544,7 @@ function BasketPage() {
                   <div className="flex gap-4">
                     <div
                       className="h-20 w-20 flex-shrink-0 cursor-pointer md:h-24 md:w-24"
-                      onClick={() => router.push(`/product/${item.product.slug?.current}`)}
+                      onClick={() => openProductInStore(item.product)}
                     >
                       {item.product.image && (
                         <Image
@@ -1561,7 +1560,7 @@ function BasketPage() {
                     <div className="min-w-0 flex-1">
                       <h2
                         className="line-clamp-2 cursor-pointer text-base font-semibold text-gray-900 transition-colors hover:text-[#EB1902] md:text-lg"
-                        onClick={() => router.push(`/product/${item.product.slug?.current}`)}
+                        onClick={() => openProductInStore(item.product)}
                       >
                         {item.product.name}
                       </h2>
@@ -1597,7 +1596,13 @@ function BasketPage() {
                           {item.quantity}
                         </span>
                         <button
-                          onClick={() => useBasketStore.getState().addItem(item)}
+                          onClick={() => {
+                            if (hasProductCustomization(item.product)) {
+                              setCustomizingProduct(item.product);
+                              return;
+                            }
+                            useBasketStore.getState().addItem({ product: item.product, quantity: 1 });
+                          }}
                           className="px-3 py-2 font-semibold text-gray-700 hover:text-gray-900"
                         >
                           +
@@ -1617,7 +1622,7 @@ function BasketPage() {
 
             {/* CTAs de servicio: barra fija inferior, ligeramente elevada del
                 borde para no quedar pegada al home indicator. */}
-            <div className="fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+0.75rem)] z-40 border-t-2 border-gray-200 bg-white px-4 pb-3 pt-3 lg:static lg:mt-4 lg:border-0 lg:bg-transparent lg:p-0">
+            <div className="basket-checkout-bar fixed inset-x-0 bottom-3 z-40 border-t-2 border-gray-200 bg-white px-4 pb-3 pt-3 lg:static lg:mt-4 lg:border-0 lg:bg-transparent lg:p-0">
               <div className="mx-auto max-w-3xl">
                 {isSignedIn ? (
                   <>
@@ -2186,7 +2191,7 @@ function BasketPage() {
             {/* CTA de pago suspendida: mismos botones que el paso 1. Tocar el
                 método cobra directamente. */}
             {!clientSecret && (
-              <div className="fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+0.75rem)] z-40 border-t-2 border-gray-200 bg-white px-4 pb-3 pt-3 lg:static lg:mt-2 lg:border-0 lg:bg-transparent lg:p-0">
+              <div className="basket-checkout-bar fixed inset-x-0 bottom-3 z-40 border-t-2 border-gray-200 bg-white px-4 pb-3 pt-3 lg:static lg:mt-2 lg:border-0 lg:bg-transparent lg:p-0">
                 <div className="mx-auto grid max-w-3xl grid-cols-1 gap-2.5">
                   {isSelectedStoreClosed ? (
                     <button
@@ -2259,6 +2264,15 @@ function BasketPage() {
           </div>
         )}
       </div>
+
+      {customizingProduct && (
+        <ProductSidebar
+          product={customizingProduct}
+          storeId={getBasketProductStoreId(customizingProduct) || cartStoreId || ""}
+          isOpen
+          onClose={closeCustomizationSidebar}
+        />
+      )}
 
       {/* Selector de dirección (libreta compartida) — única vía de cambio */}
       {user && (

@@ -74,8 +74,10 @@ export default function MandadoPaymentPage() {
 
   const cancel = () => {
     sessionStorage.removeItem("mandadoStripeSession");
-    // Vuelve al paso de pago del checkout, no al inicio del flujo.
+    // Vuelve al paso de pago del checkout, no al inicio del flujo. La marca
+    // de retorno evita que el checkout abra en el último paso sin venir del pago.
     sessionStorage.setItem("mandadoCheckoutStep", "3");
+    sessionStorage.setItem("mandadoCheckoutReturn", "payment");
     router.replace("/mandado/basket");
   };
 

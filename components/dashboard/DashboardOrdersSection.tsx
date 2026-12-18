@@ -17,9 +17,6 @@ import {
   DashboardDescription,
   DashboardEmptyState,
   DashboardEyebrow,
-  DashboardPanel,
-  DashboardPanelBody,
-  DashboardPanelHeader,
   DashboardStatusPill,
   DashboardTitle,
 } from "./dashboard.design";
@@ -76,8 +73,8 @@ export function DashboardOrdersSection({
         : onRefreshHistoryOrders;
 
   return (
-    <DashboardPanel>
-      <DashboardPanelHeader align="spread" className="gap-4">
+    <section className="space-y-4">
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b-2 border-gray-200 pb-2">
         <div>
           <DashboardEyebrow>Pedidos</DashboardEyebrow>
           <DashboardTitle className="mt-1">Cola operativa</DashboardTitle>
@@ -106,10 +103,9 @@ export function DashboardOrdersSection({
             <span className="sr-only">Actualizar pedidos</span>
           </Button>
         </div>
-      </DashboardPanelHeader>
+      </div>
 
-      <DashboardPanelBody className="space-y-4">
-        <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+      <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
           <Tabs value={view} onValueChange={(value) => setView(value as OrderViewKey)}>
             <TabsList className="grid h-10 w-full grid-cols-3 gap-1 rounded-none border-2 border-gray-200 bg-white p-0 md:w-[360px]">
               <TabsTrigger
@@ -173,8 +169,9 @@ export function DashboardOrdersSection({
               </SelectContent>
             </Select>
           </div>
-        </div>
-        <div className="space-y-4">
+      </div>
+
+      <div className="space-y-4">
         {filteredOrders.length === 0 ? (
           <DashboardEmptyState
             title="No hay pedidos para mostrar"
@@ -191,8 +188,7 @@ export function DashboardOrdersSection({
             />
           ))
         )}
-        </div>
-      </DashboardPanelBody>
-    </DashboardPanel>
+      </div>
+    </section>
   );
 }

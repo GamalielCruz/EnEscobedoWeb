@@ -22,57 +22,51 @@ export default async function MiPerfilPage() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      <div className="mx-auto w-full max-w-2xl px-4 pb-[calc(4rem_+_env(safe-area-inset-bottom))] pt-[max(1rem,env(safe-area-inset-top))] sm:px-6 sm:pt-8">
-        <header>
-          <p className="text-[11px] font-black uppercase tracking-[0.22em] text-[#EB1902]">
-            Cuenta
-          </p>
-          <h1 className="mt-1.5 text-2xl font-black tracking-tight text-[#09193B]">Mi perfil</h1>
+    <main className="min-h-screen bg-white">
+      <div className="mx-auto w-full max-w-3xl px-5 pb-[calc(5rem_+_env(safe-area-inset-bottom))] pt-[max(1.5rem,env(safe-area-inset-top))] sm:px-8 sm:pt-10">
+        <header className="pb-7">
+          <h1 className="text-3xl font-bold tracking-tight text-[#09193B]">Mi perfil</h1>
+          <p className="mt-2 text-sm text-gray-500">Administra tus datos y preferencias de entrega.</p>
         </header>
 
-        <div className="mt-8 space-y-8">
-          {/* Reputación anónima: promedio de una ventana móvil de evaluaciones. */}
-          <section aria-labelledby="perfil-reputacion">
-            <h2
-              id="perfil-reputacion"
-              className="border-b-2 border-gray-200 pb-2 text-[11px] font-black uppercase tracking-[0.18em] text-gray-500"
-            >
-              Reputación
-            </h2>
-            <div className="mt-4">
+        <div className="border-t border-gray-200">
+          <section aria-labelledby="perfil-reputacion" className="grid gap-3 border-b border-gray-200 py-6 sm:grid-cols-[10rem_minmax(0,1fr)] sm:gap-8 sm:py-8">
+            <div>
+              <h2 id="perfil-reputacion" className="text-sm font-semibold text-[#09193B]">
+                Reputación
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-gray-500">Tu promedio en pedidos.</p>
+            </div>
+            <div className="min-w-0">
               <CustomerProfile />
             </div>
           </section>
 
-          {/* Mismo número y mismo endpoint que usa el checkout. */}
-          <section aria-labelledby="perfil-whatsapp">
-            <h2
-              id="perfil-whatsapp"
-              className="border-b-2 border-gray-200 pb-2 text-[11px] font-black uppercase tracking-[0.18em] text-gray-500"
-            >
-              WhatsApp
-            </h2>
-            <div className="mt-3">
+          <section aria-labelledby="perfil-whatsapp" className="grid gap-3 border-b border-gray-200 py-6 sm:grid-cols-[10rem_minmax(0,1fr)] sm:gap-8 sm:py-8">
+            <div>
+              <h2 id="perfil-whatsapp" className="text-sm font-semibold text-[#09193B]">
+                WhatsApp
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-gray-500">Avisos sobre tus pedidos.</p>
+            </div>
+            <div className="min-w-0">
               <WhatsAppPhoneCard />
             </div>
           </section>
 
-          {/* Misma libreta de direcciones que /direcciones y el diálogo del
-              Header: un solo gestor, sin una copia para el perfil. */}
-          <section aria-labelledby="perfil-direcciones">
-            <h2
-              id="perfil-direcciones"
-              className="border-b-2 border-gray-200 pb-2 text-[11px] font-black uppercase tracking-[0.18em] text-gray-500"
-            >
-              Direcciones
-            </h2>
-            <div className="mt-3">
-              <AddressManager userId={userId} hideListTitle />
+          <section aria-labelledby="perfil-direcciones" className="grid gap-3 py-6 sm:grid-cols-[10rem_minmax(0,1fr)] sm:gap-8 sm:py-8">
+            <div>
+              <h2 id="perfil-direcciones" className="text-sm font-semibold text-[#09193B]">
+                Direcciones
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-gray-500">Lugares guardados para entrega.</p>
+            </div>
+            <div className="min-w-0">
+              <AddressManager userId={userId} hideListTitle variant="flat" />
             </div>
           </section>
         </div>
       </div>
-    </div>
+    </main>
   );
 }

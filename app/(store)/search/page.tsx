@@ -5,6 +5,7 @@ import { SearchX } from "lucide-react";
 import { searchProductsByName } from "@/sanity/lib/products/searchProductsByName";
 import { imageUrl } from "@/lib/imageUrl";
 import { buildStoreProductUrl } from "@/lib/utils";
+import { SearchForm } from "@/components/SearchForm";
 
 const NAVY_COLOR = "#09193B";
 
@@ -51,7 +52,8 @@ async function SearchPage({
     return (
       <div className="min-h-screen bg-gray-50 pb-20 pt-4 sm:pt-6">
         <div className="mx-auto w-full max-w-5xl px-4 sm:px-6">
-          <header>
+          <SearchForm autoFocus />
+          <header className="mt-5">
             <p className="text-[11px] font-black uppercase tracking-[0.22em] text-[#EB1902]">
               Búsqueda
             </p>
@@ -75,7 +77,8 @@ async function SearchPage({
     return (
       <div className="min-h-screen bg-gray-50 pb-20 pt-4 sm:pt-6">
         <div className="mx-auto w-full max-w-5xl px-4 sm:px-6">
-          <header>
+          <SearchForm initialQuery={term} autoFocus />
+          <header className="mt-5">
             <p className="text-[11px] font-black uppercase tracking-[0.22em] text-[#EB1902]">
               Búsqueda
             </p>
@@ -99,7 +102,8 @@ async function SearchPage({
   return (
     <div className="min-h-screen bg-gray-50 pb-20 pt-4 sm:pt-6">
       <div className="mx-auto w-full max-w-5xl px-4 sm:px-6">
-        <header className="border-b-2 border-gray-200 pb-4">
+        <SearchForm initialQuery={term} autoFocus />
+        <header className="mt-5 border-b-2 border-gray-200 pb-4">
           <p className="text-[11px] font-black uppercase tracking-[0.22em] text-[#EB1902]">
             Búsqueda
           </p>

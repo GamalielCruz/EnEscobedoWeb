@@ -36,13 +36,45 @@ export function RatingSummaryCard({
   name,
   subtitle,
   summary,
+  variant = "card",
 }: {
   name: string;
   subtitle?: string | null;
   summary: ReputationSummary;
+  variant?: "card" | "flat";
 }) {
   const { average, count } = summary;
   const filled = average == null ? 0 : Math.round(average);
+
+  if (variant === "flat") {
+    return (
+      <div className="flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 items-center gap-4">
+          <span
+            className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full text-lg font-black text-white"
+            style={{ backgroundColor: NAVY }}
+            aria-hidden
+          >
+            {name.slice(0, 1).toUpperCase()}
+          </span>
+          <div className="min-w-0">
+            <p className="truncate text-lg font-bold" style={{ color: NAVY }}>{name}</p>
+            {subtitle ? <p className="mt-1 text-sm text-gray-500">{subtitle}</p> : null}
+          </div>
+        </div>
+        <div className="flex items-center gap-4 border-t border-gray-200 pt-5 sm:border-l sm:border-t-0 sm:pl-8 sm:pt-0">
+          <div>
+            <p className="text-3xl font-black tabular-nums" style={{ color: NAVY }}>
+              {average == null ? "—" : average.toFixed(1)}
+              <span className="ml-1 text-sm font-semibold text-gray-400">/ 3</span>
+            </p>
+            <p className="mt-1 text-xs text-gray-500">{reputationWindowLabel(count)}</p>
+          </div>
+          <Stars value={filled} size={20} />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-3">

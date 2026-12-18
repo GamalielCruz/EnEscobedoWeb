@@ -1,6 +1,6 @@
 "use client";
 
-import { DashboardPanel, DashboardPanelBody, DashboardStatusPill } from "./dashboard.design";
+import { DashboardDescription, DashboardEyebrow, DashboardStatusPill, DashboardTitle } from "./dashboard.design";
 import { RequestStatusList } from "./RequestStatusList";
 import type { ProductRequest, StoreRequest } from "./dashboard.types";
 import { extractPlainTextFromBlocks, formatCurrency } from "./dashboard.utils";
@@ -60,39 +60,38 @@ export function DashboardRequestsSection({
   }));
 
   return (
-    <div className="space-y-4">
-      <DashboardPanel tone="subtle">
-        <DashboardPanelBody className="flex flex-col gap-3 py-3 md:flex-row md:items-center md:justify-between">
-          <div>
-            <p className="text-sm font-black uppercase tracking-wide text-[#09193B]">Flujo de solicitudes</p>
-            <p className="mt-1 text-sm text-gray-600">
-              Consulta cambios enviados, revisa aprobaciones y detecta rechazos sin cambiar de vista.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <DashboardStatusPill tone={totalPending > 0 ? "warning" : "neutral"}>
-              {totalPending} pendientes
-            </DashboardStatusPill>
-            <DashboardStatusPill tone="accent">{productRequests.length} de productos</DashboardStatusPill>
-            <DashboardStatusPill tone="neutral">{storeRequests.length} de tienda</DashboardStatusPill>
-          </div>
-        </DashboardPanelBody>
-      </DashboardPanel>
+    <section className="space-y-4">
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b-2 border-gray-200 pb-2">
+        <div>
+          <DashboardEyebrow>Solicitudes</DashboardEyebrow>
+          <DashboardTitle className="mt-1">Flujo de solicitudes</DashboardTitle>
+          <DashboardDescription className="mt-1">
+            Consulta cambios enviados, revisa aprobaciones y detecta rechazos sin cambiar de vista.
+          </DashboardDescription>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <DashboardStatusPill tone={totalPending > 0 ? "warning" : "neutral"}>
+            {totalPending} pendientes
+          </DashboardStatusPill>
+          <DashboardStatusPill tone="accent">{productRequests.length} de productos</DashboardStatusPill>
+          <DashboardStatusPill tone="neutral">{storeRequests.length} de tienda</DashboardStatusPill>
+        </div>
+      </div>
 
       <div className="grid gap-4 xl:grid-cols-2">
-      <RequestStatusList
-        title="Solicitudes de productos"
-        description="Productos nuevos o cambios enviados para aprobacion."
-        emptyMessage="No hay solicitudes de productos."
-        items={mappedProductRequests}
-      />
-      <RequestStatusList
-        title="Solicitudes de tienda"
-        description="Cambios operativos y de configuracion enviados al admin."
-        emptyMessage="No hay solicitudes de tienda."
-        items={mappedStoreRequests}
-      />
+        <RequestStatusList
+          title="Solicitudes de productos"
+          description="Productos nuevos o cambios enviados para aprobacion."
+          emptyMessage="No hay solicitudes de productos."
+          items={mappedProductRequests}
+        />
+        <RequestStatusList
+          title="Solicitudes de tienda"
+          description="Cambios operativos y de configuracion enviados al admin."
+          emptyMessage="No hay solicitudes de tienda."
+          items={mappedStoreRequests}
+        />
       </div>
-    </div>
+    </section>
   );
 }

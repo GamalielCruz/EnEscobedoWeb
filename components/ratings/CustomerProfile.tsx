@@ -57,7 +57,7 @@ export function CustomerProfile() {
 
   if (loading && !profile) {
     return (
-      <div className="flex items-center gap-3 border-2 border-gray-200 bg-white px-4 py-6">
+      <div className="flex items-center gap-3 py-4">
         <Loader2 className="h-4 w-4 animate-spin text-gray-400" aria-hidden />
         <span className="text-sm text-gray-500">Cargando tu reputación…</span>
       </div>
@@ -66,7 +66,7 @@ export function CustomerProfile() {
 
   if (error && !profile) {
     return (
-      <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-dashed border-gray-300 bg-white px-4 py-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 py-4">
         <div className="flex min-w-0 items-start gap-3">
           <UserRound className="mt-0.5 h-4 w-4 shrink-0 text-gray-400" aria-hidden />
           <div className="min-w-0">
@@ -77,7 +77,7 @@ export function CustomerProfile() {
         <button
           type="button"
           onClick={run}
-          className="flex shrink-0 items-center gap-2 border-2 border-gray-200 px-3 py-2 text-[11px] font-black uppercase tracking-wide text-[#09193B] transition-colors hover:bg-gray-50"
+          className="flex shrink-0 items-center gap-2 px-3 py-2 text-[11px] font-black uppercase tracking-wide text-[#09193B] transition-colors hover:text-[#EB1902]"
         >
           <RefreshCw className="h-3.5 w-3.5" aria-hidden />
           Reintentar
@@ -93,6 +93,7 @@ export function CustomerProfile() {
       name={profile.name}
       subtitle="Cliente de ElMenu"
       summary={profile.summary}
+      variant="flat"
     />
   );
 }

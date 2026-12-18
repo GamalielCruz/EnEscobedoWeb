@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { LucideIcon } from "lucide-react";
+import Link from "next/link";
 import {
   Apple,
   BadgePercent,
@@ -114,12 +115,39 @@ export function SuperCategoryFilter({
   const [internalSelectedCategory, setInternalSelectedCategory] = useState("");
   const [showSwipeIndicator, setShowSwipeIndicator] = useState(false);
   const [hasInteracted, setHasInteracted] = useState(false);
+  const [isPageScrolled, setIsPageScrolled] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const categoryRefs = useRef<Record<string, HTMLAnchorElement | HTMLButtonElement | null>>({});
 
   const selectedCategory =
     externalSelectedCategory !== undefined
       ? externalSelectedCategory
       : internalSelectedCategory;
+
+  useEffect(() => {
+    const updatePageScroll = () => setIsPageScrolled(window.scrollY > 100);
+    updatePageScroll();
+    window.addEventListener("scroll", updatePageScroll, { passive: true });
+    return () => window.removeEventListener("scroll", updatePageScroll);
+  }, []);
+
+  // Mantiene visible la categoría activa: la centra en la barra horizontal.
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    const element = categoryRefs.current[selectedCategory || "all"];
+    if (!container || !element) return;
+    const containerRect = container.getBoundingClientRect();
+    const elementRect = element.getBoundingClientRect();
+    const centered =
+      container.scrollLeft +
+      (elementRect.left - containerRect.left) -
+      (containerRect.width - elementRect.width) / 2;
+    const maxScroll = container.scrollWidth - container.clientWidth;
+    container.scrollTo({
+      left: Math.max(0, Math.min(centered, maxScroll)),
+      behavior: "smooth",
+    });
+  }, [selectedCategory, isPageScrolled]);
 
   useEffect(() => {
     const checkScrollable = () => {
@@ -153,16 +181,41 @@ export function SuperCategoryFilter({
     <div className="relative -mx-4 px-4">
       <div
         ref={scrollContainerRef}
-        className="scrollbar-hide flex snap-x snap-mandatory items-start gap-4 overflow-x-auto pb-2"
+        className="scrollbar-hide overflow-x-auto pb-2"
         onScroll={handleInteraction}
         onTouchStart={handleInteraction}
         style={{ scrollbarWidth: "none", msOverflowStyle: "none" }}
       >
-        <CategoryCard
-          label="Todo"
-          selected={selectedCategory === ""}
-          onClick={() => handleCategorySelect("")}
-        />
+        <div className="flex w-max min-w-full items-start justify-center gap-4 px-1">
+          <div
+            aria-hidden={!isPageScrolled}
+            className={cn(
+              "flex shrink-0 items-start overflow-hidden transition-all duration-200 ease-out motion-reduce:transition-none",
+              isPageScrolled
+                ? "ml-0 max-w-[76px] opacity-100"
+                : "-ml-4 max-w-0 opacity-0"
+            )}
+          >
+            <Link
+              href="/"
+              aria-label="Ir al inicio"
+              tabIndex={isPageScrolled ? 0 : -1}
+              className="flex w-[76px] shrink-0 flex-col items-center gap-2 rounded-xl px-1 py-1 text-center text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#eb1902] focus-visible:ring-offset-2"
+            >
+              <span className="flex h-16 w-16 items-center justify-center rounded-full bg-white">
+                <House className="h-8 w-8 text-slate-700" aria-hidden="true" />
+              </span>
+              <span className="min-h-[2.5rem] text-sm font-semibold leading-tight">Inicio</span>
+            </Link>
+          </div>
+          <CategoryCard
+            label="Todo"
+            cardRef={(node) => {
+              categoryRefs.current["all"] = node;
+            }}
+            selected={selectedCategory === ""}
+            onClick={() => handleCategorySelect("")}
+          />
 
         {categories.map((category) => {
           const displayName = getDisplayName(category);
@@ -170,12 +223,16 @@ export function SuperCategoryFilter({
           return (
             <CategoryCard
               key={category._id}
+              cardRef={(node) => {
+                categoryRefs.current[category._id] = node;
+              }}
               label={displayName}
               selected={selectedCategory === category._id}
               onClick={() => handleCategorySelect(category._id)}
             />
           );
         })}
+        </div>
       </div>
 
       {showSwipeIndicator ? (
@@ -189,20 +246,23 @@ function CategoryCard({
   label,
   selected,
   onClick,
+  cardRef,
 }: {
   label: string;
   selected: boolean;
   onClick: () => void;
+  cardRef?: (node: HTMLButtonElement | null) => void;
 }) {
   const visual = getCategoryVisual(label);
   const Icon = visual.icon;
 
   return (
     <button
+      ref={cardRef}
       type="button"
       onClick={onClick}
       aria-pressed={selected}
-      className="group flex w-[96px] shrink-0 snap-start flex-col items-center gap-2 rounded-xl px-1 py-1 text-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#eb1902] focus-visible:ring-offset-2"
+      className="group flex w-[96px] shrink-0 flex-col items-center gap-2 rounded-xl px-1 py-1 text-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#eb1902] focus-visible:ring-offset-2"
     >
       <span
         className={cn(
