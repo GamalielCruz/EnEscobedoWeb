@@ -23,10 +23,11 @@ export type MobileTabBarItem = {
  */
 export function MobileTabBarView({
   tabs,
-  className = "mobile-tabbar-safe-bottom fixed inset-x-0 bottom-0 z-50 px-4 lg:hidden",
+  className = "mobile-tabbar-safe-bottom fixed inset-x-0 bottom-0 z-50 bg-transparent px-4 lg:hidden",
   style,
   onSelect,
   compact = false,
+  transparent = false,
 }: {
   tabs: MobileTabBarItem[];
   className?: string;
@@ -35,15 +36,19 @@ export function MobileTabBarView({
   onSelect?: (tab: MobileTabBarItem) => void;
   /** Versión más baja y angosta, para cuando el usuario baja por la página. */
   compact?: boolean;
+  /** Deja ver el contenido de la página a través de la barra. */
+  transparent?: boolean;
 }) {
   const reduceMotion = useReducedMotion();
 
   return (
     <nav aria-label="Navegación principal" className={className} style={style}>
       <div
-        className={`mx-auto w-full border-2 border-gray-200 bg-white transition-[max-width] duration-200 ease-out motion-reduce:transition-none ${
-          compact ? "max-w-[14rem]" : "max-w-xs"
-        }`}
+        className={`mx-auto w-full border-2 transition-[max-width] duration-200 ease-out motion-reduce:transition-none ${
+          transparent
+            ? "border-transparent bg-transparent"
+            : "border-gray-200 bg-white"
+        } ${compact ? "max-w-[14rem]" : "max-w-xs"}`}
       >
         <ul className="grid grid-cols-5">
         {tabs.map((tab) => {

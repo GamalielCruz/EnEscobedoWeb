@@ -216,7 +216,7 @@ export function MobileTabBar() {
     );
   }
 
-  return <MobileTabBarView tabs={tabs} compact={isCompact} />;
+  return <MobileTabBarView tabs={tabs} compact={isCompact} transparent />;
 }
 
 export default MobileTabBar;
