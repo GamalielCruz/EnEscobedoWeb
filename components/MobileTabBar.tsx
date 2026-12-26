@@ -1,14 +1,16 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { ClerkLoaded, UserButton, useUser } from "@clerk/nextjs";
 import { usePathname, useSearchParams } from "next/navigation";
 import {
   ClipboardList,
   House,
+  Menu,
   Search,
   ShoppingCart,
   UserRound,
+  X,
 } from "lucide-react";
 import useBasketStore from "@/store/store";
 import { useHydration } from "@/hooks/useHydration";
@@ -71,16 +73,47 @@ export function MobileTabBar() {
     isMandadoFlow ||
     isStorePage ||
     HIDDEN_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+  const isBasketPage = pathname.startsWith("/basket");
+
+  const [isCompact, setIsCompact] = useState(false);
+  const [isBasketMenuOpen, setIsBasketMenuOpen] = useState(false);
 
   // Reserva espacio al final de la página para que el footer y el contenido no
-  // queden tapados por la barra flotante.
+  // queden tapados por la barra flotante. En el carrito no se reserva: ahí la
+  // navegación vive en un botón flotante para no competir con la barra de pago.
   useEffect(() => {
-    const visible = !isHidden;
+    const visible = !isHidden && !isBasketPage;
     document.body.classList.toggle("has-mobile-tabbar", visible);
     return () => {
       document.body.classList.remove("has-mobile-tabbar");
     };
-  }, [isHidden]);
+  }, [isHidden, isBasketPage]);
+
+  // Encoge la barra al bajar y la devuelve a su tamaño al subir o al llegar
+  // cerca del inicio. Se actualiza en cada evento para que el cambio ocurra
+  // mientras el dedo se desliza hacia abajo.
+  useEffect(() => {
+    if (isHidden || isBasketPage) return;
+    let lastY = window.scrollY;
+    const onScroll = () => {
+      const y = Math.max(0, window.scrollY);
+      if (y <= 24) {
+        setIsCompact(false);
+      } else if (y - lastY > 2) {
+        setIsCompact(true);
+      } else if (lastY - y > 2) {
+        setIsCompact(false);
+      }
+      lastY = y;
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, [isHidden, isBasketPage, pathname]);
+
+  useEffect(() => {
+    setIsCompact(false);
+    setIsBasketMenuOpen(false);
+  }, [pathname]);
 
   if (isHidden) return null;
 
@@ -145,7 +178,45 @@ export function MobileTabBar() {
     },
   ];
 
-  return <MobileTabBarView tabs={tabs} />;
+  if (isBasketPage) {
+    return (
+      <>
+        {isBasketMenuOpen && (
+          <button
+            type="button"
+            aria-label="Cerrar navegación"
+            className="fixed inset-0 z-40 bg-transparent lg:hidden"
+            onClick={() => setIsBasketMenuOpen(false)}
+          />
+        )}
+        <button
+          type="button"
+          aria-label={isBasketMenuOpen ? "Cerrar navegación" : "Abrir navegación"}
+          aria-expanded={isBasketMenuOpen}
+          onClick={() => setIsBasketMenuOpen((open) => !open)}
+          className="fixed right-4 z-50 flex h-11 w-11 items-center justify-center rounded-full border-2 border-gray-200 bg-white text-[#09193B] transition-colors hover:text-[#EB1902] lg:hidden"
+          style={{ bottom: "calc(10rem + env(safe-area-inset-bottom))" }}
+        >
+          {isBasketMenuOpen ? (
+            <X className="h-5 w-5" aria-hidden="true" />
+          ) : (
+            <Menu className="h-5 w-5" aria-hidden="true" />
+          )}
+        </button>
+        {isBasketMenuOpen && (
+          <div
+            className="fixed inset-x-0 z-50 px-4 lg:hidden"
+            style={{ bottom: "calc(13.25rem + env(safe-area-inset-bottom))" }}
+            onClick={() => setIsBasketMenuOpen(false)}
+          >
+            <MobileTabBarView tabs={tabs} className="w-full" />
+          </div>
+        )}
+      </>
+    );
+  }
+
+  return <MobileTabBarView tabs={tabs} compact={isCompact} />;
 }
 
 export default MobileTabBar;

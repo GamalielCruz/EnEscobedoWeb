@@ -23,25 +23,34 @@ export type MobileTabBarItem = {
  */
 export function MobileTabBarView({
   tabs,
-  className = "fixed inset-x-0 bottom-0 z-50 px-4 pb-[env(safe-area-inset-bottom)] lg:hidden",
+  className = "mobile-tabbar-safe-bottom fixed inset-x-0 bottom-0 z-50 px-4 lg:hidden",
   style,
   onSelect,
+  compact = false,
 }: {
   tabs: MobileTabBarItem[];
   className?: string;
   style?: CSSProperties;
   /** Solo para el simulador: evita navegar y permite cambiar la pestaña activa. */
   onSelect?: (tab: MobileTabBarItem) => void;
+  /** Versión más baja y angosta, para cuando el usuario baja por la página. */
+  compact?: boolean;
 }) {
   const reduceMotion = useReducedMotion();
 
   return (
     <nav aria-label="Navegación principal" className={className} style={style}>
-      <div className="mx-auto w-full max-w-xs border-2 border-gray-200 bg-white">
+      <div
+        className={`mx-auto w-full border-2 border-gray-200 bg-white transition-[max-width] duration-200 ease-out motion-reduce:transition-none ${
+          compact ? "max-w-[14rem]" : "max-w-xs"
+        }`}
+      >
         <ul className="grid grid-cols-5">
         {tabs.map((tab) => {
           const Icon = tab.icon;
-          const tabClassName = `relative flex h-14 w-full items-center justify-center transition-colors ${
+          const tabClassName = `relative flex w-full items-center justify-center transition-[height,color] duration-200 ease-out motion-reduce:transition-none ${
+            compact ? "h-9" : "h-14"
+          } ${
             tab.active ? "text-[#EB1902]" : "text-gray-500 hover:text-[#09193B]"
           }`;
           const indicator = tab.active ? (
@@ -65,14 +74,20 @@ export function MobileTabBarView({
               {indicator}
               <span className="relative">
                 <Icon
-                  className="h-[22px] w-[22px]"
+                  className={`transition-[width,height] duration-200 ease-out motion-reduce:transition-none ${
+                    compact ? "h-4 w-4" : "h-[22px] w-[22px]"
+                  }`}
                   strokeWidth={tab.active ? 2.5 : 2}
                   aria-hidden="true"
                 />
                 {tab.badge ? (
                   <span
                     key={tab.badge}
-                    className="cart-count-pop absolute -right-4 -top-2.5 flex h-[20px] min-w-[20px] items-center justify-center bg-transparent px-0.5 text-sm font-black leading-none text-[#EB1902] tabular-nums"
+                    className={`cart-count-pop absolute flex items-center justify-center bg-transparent font-black leading-none text-[#EB1902] tabular-nums ${
+                      compact
+                        ? "-right-3 -top-2 h-4 min-w-4 px-0.5 text-xs"
+                        : "-right-4 -top-2.5 h-[20px] min-w-[20px] px-0.5 text-sm"
+                    }`}
                   >
                     {tab.badge}
                   </span>
