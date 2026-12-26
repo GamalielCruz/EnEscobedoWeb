@@ -46,7 +46,7 @@ export function MobileTabBarView({
       <div
         className={`mx-auto w-full border-2 transition-[max-width] duration-200 ease-out motion-reduce:transition-none ${
           transparent
-            ? "border-transparent bg-transparent"
+            ? "border-gray-200/80 bg-white/80 backdrop-blur-sm"
             : "border-gray-200 bg-white"
         } ${compact ? "max-w-[14rem]" : "max-w-xs"}`}
       >
