@@ -143,13 +143,19 @@ export default async function StorePage({
   });
 
   const isSuper = id === "abarrotes-pilot";
+  const coverImageUrl = store.coverImage
+    ? urlFor(store.coverImage)
+        .width(1200)
+        .height(isSuper ? 500 : 400)
+        .url()
+    : null;
 
   return (
     <div className="min-h-screen bg-white">
       <div className="mx-auto max-w-7xl">
         {isSuper ? (
           /* ── Portada estilo súper (fondo rojo) ── */
-          <section className="relative overflow-hidden bg-[#c0392b]">
+          <section data-store-cover className="relative overflow-hidden bg-[#c0392b]">
             {store.coverImage ? (
               <Image
                 src={urlFor(store.coverImage).width(1200).height(500).url()}
@@ -160,16 +166,7 @@ export default async function StorePage({
               />
             ) : null}
             <div className="relative px-4 pt-6 pb-5">
-              <div className="mb-4 flex items-center justify-between">
-                <a
-                  href="/"
-                  className="flex items-center gap-1 text-sm font-medium text-white/80 hover:text-white transition-colors"
-                >
-                  <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
-                  </svg>
-                  Volver a tiendas
-                </a>
+              <div className="mb-4 flex items-center justify-end">
                 <ShareButton
                   url={storeUrl}
                   title={storeName}
@@ -240,7 +237,7 @@ export default async function StorePage({
         ) : (
           /* ── Portada original para restaurantes ── */
           <>
-            <section className="relative h-48 w-full overflow-hidden bg-gradient-to-br from-gray-100 to-gray-200 md:h-64">
+            <section data-store-cover className="relative h-48 w-full overflow-hidden bg-gradient-to-br from-gray-100 to-gray-200 md:h-64">
               {store.coverImage ? (
                 <Image
                   src={urlFor(store.coverImage).width(1200).height(400).url()}
@@ -322,6 +319,8 @@ export default async function StorePage({
            categories={orderProducts(Array.from(categoriesMap.values()), categoryOrder)}
           categoryProductOrders={categoryProductOrders}
           highlightedProductSlug={highlightedProductSlug}
+          coverImageUrl={coverImageUrl}
+          coverIsSuper={isSuper}
         />
       </div>
     </div>

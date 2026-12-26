@@ -1,6 +1,4 @@
 "use client";
-import Link from "next/link";
-import { House } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useState, useEffect, useRef } from "react";
 
@@ -28,7 +26,6 @@ export function CategoryFilter({
     useState<string>("");
   const [showSwipeIndicator, setShowSwipeIndicator] = useState(false);
   const [hasInteracted, setHasInteracted] = useState(false);
-  const [isPageScrolled, setIsPageScrolled] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const categoryRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
@@ -37,13 +34,6 @@ export function CategoryFilter({
     externalSelectedCategory !== undefined
       ? externalSelectedCategory
       : internalSelectedCategory;
-
-  useEffect(() => {
-    const updatePageScroll = () => setIsPageScrolled(window.scrollY > 100);
-    updatePageScroll();
-    window.addEventListener("scroll", updatePageScroll, { passive: true });
-    return () => window.removeEventListener("scroll", updatePageScroll);
-  }, []);
 
   // Mantiene visible la categoría activa cuando el scroll de la página la
   // cambia: la centra en la barra horizontal en vez de dejarla escondida.
@@ -63,7 +53,7 @@ export function CategoryFilter({
       left: Math.max(0, Math.min(centered, maxScroll)),
       behavior: "smooth",
     });
-  }, [selectedCategory, isPageScrolled]);
+  }, [selectedCategory]);
 
   // Check if content is scrollable and show swipe indicator
   useEffect(() => {
@@ -103,31 +93,12 @@ export function CategoryFilter({
     <div className="relative w-full -mx-4 px-4">
       <div
         ref={scrollContainerRef}
-        className="overflow-x-auto scrollbar-hide pb-2"
+        className="overflow-x-auto scrollbar-hide"
         onScroll={handleScroll}
         onTouchStart={handleScroll}
         style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
       >
         <div className="flex w-max min-w-full items-center justify-center gap-5 px-1">
-          <div
-            aria-hidden={!isPageScrolled}
-            className={cn(
-              "flex shrink-0 items-center overflow-hidden transition-all duration-200 ease-out motion-reduce:transition-none",
-              isPageScrolled
-                ? "ml-0 max-w-[120px] opacity-100"
-                : "-ml-5 max-w-0 opacity-0"
-            )}
-          >
-            <Link
-              href="/"
-              aria-label="Ir al inicio"
-              tabIndex={isPageScrolled ? 0 : -1}
-              className="flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-white px-3 text-sm font-medium text-gray-700"
-            >
-              <House className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span className="whitespace-nowrap">Inicio</span>
-            </Link>
-          </div>
           {/* Category items */}
         {categories.map((category) => {
           const displayName = category.title || category.name || "Sin nombre";

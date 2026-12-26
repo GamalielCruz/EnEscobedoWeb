@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Poppins } from "next/font/google";
 import { ClerkProvider } from "@clerk/nextjs";
 import { Analytics } from "@vercel/analytics/next";
@@ -34,6 +34,15 @@ export const metadata: Metadata = {
     title: "ElMenu",
     statusBarStyle: "black-translucent",
   },
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  // Deja que la página llegue hasta los bordes y que env(safe-area-inset-*)
+  // tenga valor en la app instalada (PWA). En Safari la barra flotante ya
+  // reserva su espacio; en iOS instalado el tab bar necesita el inset.
+  viewportFit: "cover",
 };
 
 export default function RootLayout({

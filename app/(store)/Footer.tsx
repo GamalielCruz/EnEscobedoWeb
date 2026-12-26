@@ -4,15 +4,13 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { LEGAL_SUPPORT_EMAIL } from "@/lib/legal-config";
 
-/** Rutas de checkout que no muestran el footer para no alargar el flujo. */
-const CHECKOUT_PATHS = ["/basket"];
-
+/** El footer solo se muestra en la página de inicio. */
 export default function Footer() {
   const pathname = usePathname() ?? "";
 
-  if (CHECKOUT_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`))) {
-    return null;
-  }
+  // En tiendas el footer alargaba la página y dejaba la barra de filtros
+  // a media transición; solo se conserva en inicio.
+  if (pathname !== "/") return null;
 
   return <footer className="mt-auto w-full bg-white px-4 pb-6 pt-12 text-black">
     <div className="mx-auto mt-8 flex max-w-7xl flex-col items-center justify-between gap-3 border-t border-[#eb1922] pt-4 text-xs text-gray-700 md:flex-row">

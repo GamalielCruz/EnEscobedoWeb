@@ -10,7 +10,9 @@ import PasillosModal from "@/components/PasillosModal";
 import ProductSidebar from "@/components/ProductSidebar";
 import ProductCounter from "@/components/ProductCounter";
 import MiniBasket from "@/components/MiniBasket";
+import { StoreHomeDock } from "@/components/StoreHomeDock";
 import { orderProducts } from "@/lib/product-order";
+import { cn } from "@/lib/utils";
 import {
   getPrimaryProductCategoryName,
   getRetailProductImageUrl,
@@ -68,6 +70,8 @@ interface StoreProductsClientProps {
   categories: Category[];
   categoryProductOrders: Record<string, string[]>;
   highlightedProductSlug?: string;
+  coverImageUrl?: string | null;
+  coverIsSuper?: boolean;
 }
 
 // Productos que no pertenecen a ninguna categoría listada.
@@ -83,6 +87,8 @@ export function StoreProductsClient({
   categories,
   categoryProductOrders,
   highlightedProductSlug,
+  coverImageUrl,
+  coverIsSuper = false,
 }: StoreProductsClientProps) {
   // Categoría activa: en tienda normal la mueve el scroll; en el catálogo
   // (súper) sigue siendo el filtro que recorta la lista.
@@ -91,6 +97,15 @@ export function StoreProductsClient({
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isPasillosOpen, setIsPasillosOpen] = useState(false);
   const [dismissedHighlightedSlug, setDismissedHighlightedSlug] = useState<string | null>(null);
+  const [isFilterStuck, setIsFilterStuck] = useState(false);
+  // Espacio extra al final en tiendas con pocos productos: garantiza que la
+  // página alcance a hacer scroll hasta pegarla arriba y completar la
+  // transición de la portada, aunque después no haya más contenido.
+  const [extraBottom, setExtraBottom] = useState(0);
+  const extraBottomRef = useRef(0);
+  const [filterBarHeight, setFilterBarHeight] = useState(58);
+  const filterBarRef = useRef<HTMLDivElement>(null);
+  const coverReplicaRef = useRef<HTMLDivElement>(null);
   // Momento hasta el que el espía de scroll no debe reaccionar (mientras dura
   // el desplazamiento animado a una sección elegida con el filtro).
   const spyPausedUntil = useRef(0);
@@ -144,6 +159,125 @@ export function StoreProductsClient({
   }, [categories, products, categoryProductOrders]);
 
   const sectionKey = sections.map((section) => section.id).join("|");
+
+  // Topes de scroll por filtro: la página se detiene al inicio de cada
+  // categoría (scroll-snap suave) para ver primero una y luego la siguiente.
+  useEffect(() => {
+    if (enableCatalogFallback) return;
+    const root = document.documentElement;
+    const previous = root.style.scrollSnapType;
+    root.style.scrollSnapType = "y proximity";
+    return () => {
+      root.style.scrollSnapType = previous;
+    };
+  }, [enableCatalogFallback, sectionKey]);
+
+  // Detecta cuándo la barra de categorías ya se pegó arriba para reservar el
+  // lugar del botón de inicio y que se vea integrado a la barra.
+  useEffect(() => {
+    const bar = filterBarRef.current;
+    if (!bar) return;
+    let frame = 0;
+
+    const check = () => {
+      frame = 0;
+      const headerHeight =
+        parseFloat(
+          getComputedStyle(document.documentElement).getPropertyValue(
+            HEADER_VAR
+          )
+        ) || 0;
+      const stuck = bar.getBoundingClientRect().top <= headerHeight + 0.5;
+      setIsFilterStuck(stuck);
+
+      // Cuánto scroll hace falta para pegar la barra (más un margen corto) y
+      // cuánto falta para alcanzarlo. La posición normal de la barra se lee
+      // con offsetTop, que no cambia cuando la barra está sticky.
+      let barDocTop = 0;
+      for (
+        let node: HTMLElement | null = bar;
+        node;
+        node = node.offsetParent as HTMLElement | null
+      ) {
+        barDocTop += node.offsetTop;
+      }
+      const needed = Math.max(barDocTop - headerHeight + 8, 0);
+      // Se descuenta el espacio extra ya aplicado para que el cálculo no
+      // oscile entre agregarlo y quitarlo.
+      const baseMaxScroll =
+        document.documentElement.scrollHeight -
+        window.innerHeight -
+        extraBottomRef.current;
+      const shortfall = Math.max(Math.round(needed - baseMaxScroll), 0);
+      if (shortfall !== extraBottomRef.current) {
+        extraBottomRef.current = shortfall;
+        setExtraBottom(shortfall);
+      }
+
+      // La réplica de la portada acompaña el scroll igual que la portada real
+      // y se detiene cuando solo queda visible su franja inferior, así el
+      // cambio de fondo detrás del botón y de la barra no salta.
+      const replica = coverReplicaRef.current;
+      if (!replica) return;
+      const cover = document.querySelector<HTMLElement>("[data-store-cover]");
+      if (!cover) return;
+      const coverRect = cover.getBoundingClientRect();
+      const barHeight = bar.offsetHeight;
+      replica.style.height = `${coverRect.height}px`;
+      const maxOffset = Math.max(coverRect.height - barHeight, 0);
+      const offset = Math.min(
+        Math.max(headerHeight - coverRect.top, 0),
+        maxOffset
+      );
+      replica.style.transform = `translateY(${-offset}px)`;
+
+      // Mientras la portada real ocupa la franja, la réplica no se pinta: así
+      // el título y el logo se ven enteros. Cuando la portada ya salió, la
+      // réplica (su parte inferior) aparece con un fundido corto.
+      const overlapStrip =
+        coverRect.bottom > headerHeight &&
+        coverRect.top < headerHeight + barHeight;
+      const pastCover = headerHeight - coverRect.bottom;
+      replica.style.opacity = overlapStrip
+        ? "0"
+        : `${Math.min(Math.max(pastCover / 60, 0), 1)}`;
+    };
+
+    const schedule = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(check);
+    };
+
+    check();
+    window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
+    const observer = new MutationObserver(schedule);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["style"],
+    });
+    const bodyObserver = new ResizeObserver(schedule);
+    bodyObserver.observe(document.body);
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      window.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+      observer.disconnect();
+      bodyObserver.disconnect();
+    };
+  }, []);
+
+  // Alto real de la barra para que la franja de portada que queda detrás
+  // tenga exactamente su tamaño.
+  useEffect(() => {
+    const bar = filterBarRef.current;
+    if (!bar) return;
+    const update = () => setFilterBarHeight(bar.offsetHeight);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, []);
 
   // Auto-selección: la categoría de la sección que está cruzando la parte
   // superior de la pantalla queda marcada en el filtro.
@@ -333,27 +467,71 @@ export function StoreProductsClient({
 
   return (
     <div className="py-6 pb-24">
+      {/* Ventana fija a la portada: muestra la misma franja que la portada
+          real a la altura del botón de inicio y de la barra de filtros, y se
+          queda en la parte inferior de la portada cuando esta ya salió. */}
+      {coverImageUrl ? (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-x-0 z-20 mx-auto w-full max-w-7xl overflow-hidden"
+          style={{
+            top: `var(${HEADER_VAR}, ${DEFAULT_HEADER_PX}px)`,
+            height: filterBarHeight,
+          }}
+        >
+          <div
+            ref={coverReplicaRef}
+            className={cn("relative w-full", coverIsSuper && "bg-[#c0392b]")}
+          >
+            <div
+              className="absolute inset-0 bg-cover bg-center"
+              style={{
+                backgroundImage: `url("${coverImageUrl}")`,
+                opacity: coverIsSuper ? 0.3 : 1,
+              }}
+            />
+            {!coverIsSuper ? (
+              <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-black/20 to-transparent" />
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+      <StoreHomeDock isStuck={isFilterStuck} />
       {/* Filtro de categorías: pegado justo debajo del encabezado (cuyo alto
           llega por --app-header-h) para que se vea cambiar solo mientras se
           baja por las secciones. */}
       <div
+        ref={filterBarRef}
         data-category-filter
-        className="sticky z-30 border-b border-gray-100 bg-white py-2 transition-[top] duration-300 ease-in-out motion-reduce:transition-none"
+        className={cn(
+          "sticky z-30 flex min-h-12 items-center border-b border-gray-200/60 bg-white/45 backdrop-blur-md transition-[top] duration-300 ease-in-out motion-reduce:transition-none"
+        )}
         style={{ top: `var(${HEADER_VAR}, ${DEFAULT_HEADER_PX}px)` }}
       >
-        {enableCatalogFallback ? (
-          <SuperCategoryFilter
-            categories={categories}
-            selectedCategory={selectedCategory || ""}
-            onCategoryChange={setSelectedCategory}
+        <div className="flex w-full items-center">
+          <div
+            aria-hidden="true"
+            className={cn(
+              "shrink-0 overflow-hidden transition-[width] duration-300 ease-in-out motion-reduce:transition-none",
+              isFilterStuck ? "w-12" : "w-0"
+            )}
           />
-        ) : (
-          <CategoryFilter
-            categories={categories}
-            selectedCategory={selectedCategory || ""}
-            onCategoryChange={handleCategorySelect}
-          />
-        )}
+          <div className="min-w-0 flex-1">
+            {enableCatalogFallback ? (
+              <SuperCategoryFilter
+                categories={categories}
+                selectedCategory={selectedCategory || ""}
+                onCategoryChange={setSelectedCategory}
+              />
+            ) : (
+              <CategoryFilter
+                categories={categories}
+                selectedCategory={selectedCategory || ""}
+                onCategoryChange={handleCategorySelect}
+              />
+            )}
+          </div>
+        </div>
       </div>
 
       {enableCatalogFallback ? (
@@ -396,7 +574,14 @@ export function StoreProductsClient({
                 key={section.id}
                 data-category-section={section.id}
                 aria-label={section.title}
-                className="mb-6 scroll-mt-20"
+                className="mb-6 pt-4"
+                style={{
+                  scrollSnapAlign: "start",
+                  scrollSnapStop: "normal",
+                  // Deja el inicio de la sección justo debajo de la barra.
+                  scrollMarginTop:
+                    "calc(var(--app-header-h, 0px) + 3rem)",
+                }}
               >
                 <div className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-4">
                   {section.products.map(renderProduct)}
@@ -417,6 +602,11 @@ export function StoreProductsClient({
           onClose={handleCloseSidebar}
         />
       )}
+
+      {/* Espacio para completar el scroll de la transición en tiendas cortas */}
+      {extraBottom > 0 ? (
+        <div aria-hidden="true" style={{ height: extraBottom }} />
+      ) : null}
 
       {/* MiniBasket persistente */}
       <MiniBasket />

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from 'react';
-import { AlertTriangle, X, ShoppingCart } from 'lucide-react';
+import { AlertTriangle, X } from 'lucide-react';
 
 interface StoreConflictAlertProps {
   isOpen: boolean;
@@ -43,92 +43,87 @@ export default function StoreConflictAlert({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="store-conflict-title"
+    >
       {/* Overlay */}
-      <div 
+      <div
         className={`absolute inset-0 bg-black transition-opacity duration-300 ${
           isVisible ? 'opacity-50' : 'opacity-0'
         }`}
         onClick={handleClose}
       />
-      
-      {/* Modal */}
-      <div 
-        className={`relative bg-white rounded-xl shadow-2xl max-w-md w-full transform transition-all duration-300 ${
+
+      <div
+        className={`relative max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto border-2 border-[#09193B] bg-white transition-all duration-300 ${
           isVisible ? 'scale-100 opacity-100' : 'scale-95 opacity-0'
         }`}
       >
         {/* Header */}
-        <div className="flex items-center gap-3 p-6 pb-4">
-          <div className="w-12 h-12 bg-amber-100 rounded-full flex items-center justify-center">
-            <AlertTriangle className="w-6 h-6 text-amber-600" />
-          </div>
-          <div className="flex-1">
-            <h3 className="text-lg font-semibold text-gray-900">
-              Solo una tienda a la vez
-            </h3>
-            <p className="text-sm text-gray-600">
-              Para mantener tu pedido organizado
-            </p>
-          </div>
-          <button
-            onClick={handleClose}
-            className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
+        <div className="flex items-start gap-3 border-b-2 border-gray-200 p-5">
+          <span className="flex h-11 w-11 shrink-0 items-center justify-center bg-rose-50 text-[#eb1901]">
+            <AlertTriangle className="h-5 w-5" aria-hidden="true" />
+          </span>
+          <h3
+            id="store-conflict-title"
+            className="min-w-0 flex-1 pt-1.5 text-lg font-extrabold leading-tight text-[#09193B]"
           >
-            <X className="w-5 h-5 text-gray-400" />
+            Cambiar de tienda
+          </h3>
+          <button
+            type="button"
+            onClick={handleClose}
+            aria-label="Cerrar"
+            className="flex h-8 w-8 shrink-0 items-center justify-center border-2 border-gray-200 text-gray-500 transition-colors hover:border-[#09193B] hover:text-[#09193B]"
+          >
+            <X className="h-4 w-4" />
           </button>
         </div>
 
         {/* Content */}
-        <div className="px-6 pb-6">
-          <div className="space-y-4">
-            <div className="p-4 bg-gray-50 rounded-lg">
-              <div className="flex items-center gap-2 mb-2">
-                <ShoppingCart className="w-4 h-4 text-gray-600" />
-                <span className="text-sm font-medium text-gray-900">Tu carrito actual:</span>
-              </div>
-              <p className="text-sm text-gray-700 font-medium">{safeCurrentStoreName}</p>
-            </div>
-
-            <div className="p-4 bg-blue-50 rounded-lg border border-blue-200">
-              <div className="flex items-center gap-2 mb-2">
-                <div className="w-4 h-4 bg-blue-500 rounded-full"></div>
-                <span className="text-sm font-medium text-blue-900">Producto que intentas agregar:</span>
-              </div>
-              <p className="text-sm text-blue-800 font-medium">{safeNewStoreName}</p>
-            </div>
-
-            <div className="text-sm text-gray-600">
-              <p className="mb-2">
-                <strong>¿Por qué esta restricción?</strong>
-              </p>
-              <ul className="space-y-1 text-xs">
-                <li>• Evita confusión en los tiempos de entrega</li>
-                <li>• Simplifica el proceso de pago</li>
-                <li>• Mejora la experiencia de compra</li>
-              </ul>
-            </div>
+        <div className="space-y-3 p-5">
+          <div className="border-2 border-gray-200 p-4">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-400">
+              Tu carrito actual
+            </p>
+            <p className="mt-1 truncate text-base font-bold text-[#09193B]">
+              {safeCurrentStoreName}
+            </p>
           </div>
+
+          <div className="border-2 border-red-200 bg-red-50 p-4">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-[#eb1901]">
+              Este producto es de
+            </p>
+            <p className="mt-1 truncate text-base font-bold text-[#09193B]">
+              {safeNewStoreName}
+            </p>
+          </div>
+
+          <p className="px-1 text-xs text-gray-500">
+            Solo puedes comprar en una tienda a la vez.
+          </p>
 
           {/* Actions */}
-          <div className="flex gap-3 mt-6">
+          <div className="space-y-2 pt-1">
             <button
+              type="button"
               onClick={handleClose}
-              className="flex-1 px-4 py-2 text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg transition-colors font-medium"
+              className="w-full border-2 border-[#09193B] bg-[#09193B] px-4 py-3.5 text-sm font-bold text-white transition-colors hover:bg-[#132a5c]"
             >
-              Continuar con {safeCurrentStoreName}
+              Seguir con {safeCurrentStoreName}
             </button>
             <button
+              type="button"
               onClick={handleClearAndClose}
-              className="flex-1 px-4 py-2 text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors font-medium"
+              className="w-full border-2 border-red-200 bg-white px-4 py-3.5 text-sm font-bold text-[#eb1901] transition-colors hover:bg-red-50"
             >
-              Cambiar a {safeNewStoreName}
+              Vaciar carrito y cambiar a {safeNewStoreName}
             </button>
           </div>
-
-          <p className="text-xs text-gray-500 text-center mt-3">
-            Al cambiar de tienda, se vaciará tu carrito actual
-          </p>
         </div>
       </div>
     </div>

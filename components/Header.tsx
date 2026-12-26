@@ -275,7 +275,7 @@ export function Header() {
         </div>
 
         {pathname === "/" && isHydrated && isLoaded && user && (
-          <div className="mt-1.5 min-w-0 lg:mt-1.5">
+          <div className="mt-1 min-w-0 lg:mt-1.5">
             <AddressPicker userId={user.id} />
           </div>
         )}

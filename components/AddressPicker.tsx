@@ -27,12 +27,12 @@ export function AddressPicker({ userId }: { userId: string }) {
     <Dialog>
       <DialogTrigger asChild>
         <button
-          className="flex max-w-[190px] items-center gap-1 rounded-full px-1 py-0.5 text-left text-xs font-semibold text-gray-700 hover:bg-gray-100 sm:max-w-[260px]"
+          className="flex max-w-[170px] items-center gap-1 rounded-full px-0.5 py-0 text-left text-[11px] font-semibold leading-tight text-gray-600 hover:bg-gray-100 sm:max-w-[240px]"
           aria-label={active ? `Dirección actual: ${active.label}. Cambiar dirección` : "Agregar dirección"}
         >
-          <MapPin className="h-3.5 w-3.5 shrink-0 text-[#eb1901]" />
+          <MapPin className="h-3 w-3 shrink-0 text-[#eb1901]" />
           <span className="truncate">{active?.label ?? "Agregar dirección"}</span>
-          <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+          <ChevronDown className="h-3 w-3 shrink-0" />
         </button>
       </DialogTrigger>
 

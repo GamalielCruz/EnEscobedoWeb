@@ -54,7 +54,7 @@ export default async function MiPerfilPage() {
             </div>
           </section>
 
-          <section aria-labelledby="perfil-direcciones" className="grid gap-3 py-6 sm:grid-cols-[10rem_minmax(0,1fr)] sm:gap-8 sm:py-8">
+          <section aria-labelledby="perfil-direcciones" className="grid gap-3 border-b border-gray-200 py-6 sm:grid-cols-[10rem_minmax(0,1fr)] sm:gap-8 sm:py-8">
             <div>
               <h2 id="perfil-direcciones" className="text-sm font-semibold text-[#09193B]">
                 Direcciones
@@ -65,6 +65,7 @@ export default async function MiPerfilPage() {
               <AddressManager userId={userId} hideListTitle variant="flat" />
             </div>
           </section>
+
         </div>
       </div>
     </main>
