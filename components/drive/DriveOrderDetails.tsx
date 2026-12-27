@@ -13,6 +13,7 @@ import {
 import type { DriveNavPhase } from "@/components/drive/DriveNavBar";
 import type { DriverOrder } from "@/hooks/useDriverState";
 import { DriveSwipeConfirm } from "@/components/drive/DriveSwipeConfirm";
+import { stageActionGapMessage } from "@/lib/drive/stage-action";
 import { shortOrderCode } from "@/lib/dispatch/dispatch-format";
 
 /**
@@ -211,6 +212,11 @@ export function DriveOrderDetails({
 
   const isPickupStage = stage === "to_pickup" || stage === "at_pickup";
   const showPinForm = stage === "at_delivery" && order.requiresDeliveryPin;
+  // Etapa SIN acción de servidor: hoy no existe (la recolección de restaurante
+  // se cerró con restaurantPickedUpAt). Se conserva el camino genérico para
+  // una etapa futura: en ese caso se explica en lugar de pintar un control
+  // mudo (ver stageActionGapMessage).
+  const pickupGap = stageActionGapMessage(stage, order.serviceKind ?? null);
 
   // Entidad protagonista de la etapa: punto de recogida antes, destinatario
   // después (SOLO con datos reales; si no hay nombre, la dirección es el
@@ -282,15 +288,22 @@ export function DriveOrderDetails({
               detecta sola (GPS); sin paso visual "Llegué al punto". Va antes
               del detalle para que la acción quede a la vista sin desplazar
               el cuerpo de la hoja. */}
-          {stage === "at_pickup" && (
-            <div className="mt-3">
-              <DriveSwipeConfirm
-                onComplete={onPrimaryAction}
-                label="Desliza para confirmar recolección"
-                successLabel="Recolección confirmada"
-              />
-            </div>
-          )}
+          {stage === "at_pickup" &&
+            (pickupGap ? (
+              <p className="mt-3 border-l-4 border-amber-400 bg-amber-50 px-3 py-2 text-xs font-semibold leading-snug text-amber-900">
+                {pickupGap}
+              </p>
+            ) : (
+              <div className="mt-3">
+                <DriveSwipeConfirm
+                  onComplete={onPrimaryAction}
+                  label="Desliza para confirmar recolección"
+                  successLabel="Recolección confirmada"
+                  stage={stage}
+                  serviceKind={order.serviceKind ?? null}
+                />
+              </div>
+            ))}
           {error && (
             <p className="mt-2 text-xs font-medium text-red-500">{error}</p>
           )}
@@ -324,6 +337,8 @@ export function DriveOrderDetails({
                 onComplete={onPrimaryAction}
                 label="Desliza para confirmar entrega"
                 successLabel="Entrega confirmada"
+                stage={stage}
+                serviceKind={order.serviceKind ?? null}
               />
             </div>
           )}

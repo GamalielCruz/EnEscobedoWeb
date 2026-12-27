@@ -25,6 +25,7 @@
  */
 
 import { BUILD_COMMIT } from "@/lib/drive/build-commit";
+import type { SwipeTraceEntry } from "@/lib/drive/swipe-trace";
 
 export type TraceGpsSample = {
   /** Reloj del dispositivo en ms (epoch). */
@@ -63,6 +64,75 @@ export type TraceCameraSample = {
   compassAvailable: string;
   /** Posición del puck en px desde la parte superior del contenedor. */
   puckPxY: number | null;
+  /** Posición del puck en px desde la izquierda del contenedor. */
+  puckPxX?: number | null;
+  /**
+   * Fase 6-A2: qué posición se DIBUJÓ en esta muestra. `raw` solo con el A/B
+   * «puck GPS crudo» activo; sirve para separar el desfase de POSICIÓN
+   * (interpolación) del de RUMBO/render.
+   */
+  puckSource?: "visual" | "raw" | null;
+  /** Fase 6-A1: punta de la flecha (px) calculada desde la posición VISUAL. */
+  arrowTipPxX?: number | null;
+  arrowTipPxY?: number | null;
+  /** Fase 6-A1: punto más cercano de la polilínea a la PUNTA, en pantalla. */
+  routeNearestPxX?: number | null;
+  routeNearestPxY?: number | null;
+  /** Fase 6-A1: desfase en PÍXELES punta de la flecha → polilínea (visual). */
+  arrowOffsetPx?: number | null;
+  /** Fase 6-A2: misma medición con el GPS CRUDO (sin interpolación). */
+  rawPuckPxX?: number | null;
+  rawPuckPxY?: number | null;
+  rawArrowOffsetPx?: number | null;
+  /** Punto más cercano de la ruta activa al puck (null sin ruta). */
+  routeNearestLat?: number | null;
+  routeNearestLng?: number | null;
+  /**
+   * Distancia del GPS CRUDO al punto de ruta DEL SENTIDO DE MARCHA (m).
+   *
+   * Fase 7-D: antes se buscaba en toda la ruta y en una vía con camellón el
+   * eje del sentido contrario (a ~12 m) ganaba la búsqueda: el valor medía la
+   * separación entre carriles, no el error de posición. Con el filtro de rumbo
+   * mide el error real de carril (criterio en dispositivo: ≤4 m).
+   */
+  routeOffsetMeters?: number | null;
+  /** Fase 6-A4: pitch real de la cámara (0 en seguimiento; >0 tras gesto). */
+  pitch?: number | null;
+  /**
+   * Fase 6-A4: escala REAL de pantalla en px por metro, medida con
+   * `map.project` de dos puntos separados 10 m junto al puck. No depende de
+   * la fórmula de tiles (256 vs 512) ni del pitch: es la referencia para
+   * convertir el desfase de píxeles a metros.
+   */
+  screenPxPerMeter?: number | null;
+  /** Fase 6-A4: desfase punta → polilínea en METROS con la escala medida. */
+  arrowOffsetMeters?: number | null;
+  /**
+   * Fase 6-A4: misma distancia puck → ruta buscando SOLO por progreso (tramos
+   * vecinos al último índice). Si discrepa de `routeOffsetMeters`, la búsqueda
+   * global saltó a otro eje de la misma vía.
+   */
+  routeOffsetProgressMeters?: number | null;
+  /** Fase 6-A4: tramo de la polilínea que da el punto más cercano por progreso. */
+  routeNearestSegmentIndex?: number | null;
+  /** Fase 7-D: rumbo del tramo de ruta usado como referencia (deg). */
+  routeSegmentBearingDeg?: number | null;
+  /** Fase 7-D: rumbo del tramo − rumbo resuelto (deg, con signo). */
+  routeHeadingDeltaDeg?: number | null;
+  /** Fase 7-D: el tramo de referencia va en el sentido de marcha (≤45°). */
+  routeSameDirection?: boolean | null;
+  /** Fase 7-D: el puck se DIBUJÓ sobre la ruta del sentido (no sobre el GPS). */
+  puckRouteSnapped?: boolean | null;
+  /** Fase 7-D: distancia del puck DIBUJADO a la ruta del sentido (m). */
+  puckRouteOffsetMeters?: number | null;
+  /**
+   * Fase 7-D: cambios de tramo hacia el sentido contrario RECHAZADOS por el
+   * guardián (acumulado en la sesión). Cualquier valor >0 en un tramo recto de
+   * vía doble indica que el rumbo y la geometría se contradicen.
+   */
+  routeOppositeSwitchCount?: number;
+  /** Fase 6-A4: global y progreso discrepan >1 m en esta muestra. */
+  routeNearestAxisJump?: boolean | null;
   containerHeight: number | null;
   /** Banda visible del mapa (px): borde inferior de la barra superior. */
   visibleTopPx?: number | null;
@@ -135,6 +205,17 @@ export type TracePhaseEvent = {
   maneuverType: string | null;
   /** Instrucción visible en la tarjeta superior. */
   instruction: string | null;
+  /**
+   * Fase 6-A3: ¿hubo un fix con accuracy ≤ 20 m en los últimos 5 s? Sin ese
+   * fix la posición visual (y por tanto la guía) no avanza.
+   */
+  fixWithin20mRecent?: boolean | null;
+  /** Fase 6-A3: ms desde el último fix ≤20 m (null si aún no hubo). */
+  msSinceFix20m?: number | null;
+  /** Fase 6-A3: la recolección ya se confirmó desde la UI (deslizador). */
+  pickupConfirmed?: boolean | null;
+  /** Tipo de pedido de la etapa (auditoría del deslizador). */
+  serviceKind?: string | null;
 };
 
 /**
@@ -256,6 +337,134 @@ function decimatePath(path: Array<{ lat: number; lng: number }>) {
   return out;
 }
 
+/**
+ * Punto más cercano de una polilínea a (lat, lng), en metros de distancia.
+ * Proyección local equirectangular: exacta a la escala de una ruta urbana.
+ */
+type PathPoint = { lat: number; lng: number };
+
+/** Proyector local equirectangular centrado en (lat, lng), en metros. */
+function localProjector(lat: number, lng: number) {
+  const kLng = Math.cos((lat * Math.PI) / 180) * 111_320;
+  const kLat = 110_540;
+  return (p: PathPoint) => ({
+    x: (p.lng - lng) * kLng,
+    y: (p.lat - lat) * kLat,
+  });
+}
+
+/** Proyección del origen sobre el tramo `i` (path[i] → path[i+1]). */
+function projectOnSegment(
+  path: ReadonlyArray<PathPoint>,
+  i: number,
+  toXY: (p: PathPoint) => { x: number; y: number }
+) {
+  const a = toXY(path[i]);
+  const b = toXY(path[i + 1]);
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 === 0 ? 0 : Math.min(1, Math.max(0, -(a.x * dx + a.y * dy) / len2));
+  const x = a.x + dx * t;
+  const y = a.y + dy * t;
+  return {
+    d2: x * x + y * y,
+    lat: path[i].lat + (path[i + 1].lat - path[i].lat) * t,
+    lng: path[i].lng + (path[i + 1].lng - path[i].lng) * t,
+  };
+}
+
+export function nearestPointOnPath(
+  path: ReadonlyArray<PathPoint>,
+  lat: number,
+  lng: number
+): { lat: number; lng: number; distanceMeters: number } | null {
+  if (path.length === 0) return null;
+  const toXY = localProjector(lat, lng);
+  if (path.length === 1) {
+    const a = toXY(path[0]);
+    return {
+      lat: path[0].lat,
+      lng: path[0].lng,
+      distanceMeters: Math.sqrt(a.x * a.x + a.y * a.y),
+    };
+  }
+  let best: { lat: number; lng: number; distanceMeters: number } | null = null;
+  let bestD2 = Infinity;
+  for (let i = 0; i < path.length - 1; i++) {
+    const p = projectOnSegment(path, i, toXY);
+    if (best == null || p.d2 < bestD2) {
+      bestD2 = p.d2;
+      best = {
+        lat: p.lat,
+        lng: p.lng,
+        distanceMeters: Math.sqrt(p.d2),
+      };
+    }
+  }
+  return best;
+}
+
+export type PathProgressHit = PathPoint & {
+  distanceMeters: number;
+  /** Índice del tramo (path[i] → path[i+1]) que contiene el punto. */
+  segmentIndex: number;
+};
+
+/**
+ * Punto más cercano de la polilínea buscando SOLO por progreso.
+ *
+ * `nearestPointOnPath` recorre TODA la ruta: cuando la vía tiene dos ejes
+ * (ida y vuelta) a ~12 m, el mínimo global puede caer en el eje contrario y
+ * la distancia salta de 9.5 m a 2.8 m sin que el vehículo se mueva (traza del
+ * 23-11, t=125.4 s). Esta búsqueda se limita a los tramos vecinos al último
+ * índice conocido, que es el criterio del avance real sobre la ruta.
+ *
+ * Con `prevSegmentIndex == null` explora toda la ruta (primera muestra).
+ */
+export function nearestPointOnPathByProgress(
+  path: ReadonlyArray<PathPoint>,
+  lat: number,
+  lng: number,
+  prevSegmentIndex: number | null,
+  behindSegments = 8,
+  aheadSegments = 16
+): PathProgressHit | null {
+  if (path.length === 0) return null;
+  const toXY = localProjector(lat, lng);
+  if (path.length === 1) {
+    const a = toXY(path[0]);
+    return {
+      lat: path[0].lat,
+      lng: path[0].lng,
+      distanceMeters: Math.sqrt(a.x * a.x + a.y * a.y),
+      segmentIndex: 0,
+    };
+  }
+  const lastSegment = path.length - 2;
+  const from =
+    prevSegmentIndex == null ? 0 : Math.max(0, prevSegmentIndex - Math.max(0, behindSegments));
+  const to =
+    prevSegmentIndex == null
+      ? lastSegment
+      : Math.min(lastSegment, prevSegmentIndex + Math.max(0, aheadSegments));
+  let best: PathProgressHit | null = null;
+  let bestD2 = Infinity;
+  for (let i = from; i <= to; i++) {
+    const p = projectOnSegment(path, i, toXY);
+    if (best == null || p.d2 < bestD2) {
+      bestD2 = p.d2;
+      best = {
+        lat: p.lat,
+        lng: p.lng,
+        distanceMeters: Math.sqrt(p.d2),
+        segmentIndex: i,
+      };
+    }
+  }
+  return best;
+}
+
 export type TraceExport = {
   format: "drive-trace/v1";
   exportedAt: string;
@@ -276,6 +485,11 @@ export type TraceExport = {
   programmaticEvents?: TraceProgrammaticCount[];
   /** Fluidez por segundo (rAF, cámaras aplicadas, renders de Mapbox). */
   perf?: TracePerfBucket[];
+  /**
+   * Deslizador "desliza para confirmar" (auditoría): montajes, puntero,
+   * cancelaciones, fin del gesto con % y resultado de la acción.
+   */
+  swipe?: SwipeTraceEntry[];
   /** Ruta activa (polilínea + steps) al exportar — Fase 3.1-E. */
   route?: TraceRouteSnapshot | null;
   /** Cronología de arranque (Fase 4-C). */
@@ -286,6 +500,8 @@ const MAX_GPS = 12_000;
 const MAX_CAMERA = 12_000;
 const MAX_EVENTS = 4_000;
 const MAX_PROGRAMMATIC = 2_000;
+/** Filas de la traza del deslizador (un gesto son ~10–40). */
+const MAX_SWIPE = 600;
 /** Intervalos de rAF guardados por segundo (60 fps sobra; acota la memoria). */
 const MAX_RAF_INTERVALS = 128;
 /** Desplazamientos por aplicación guardados por segundo (acota la memoria). */
@@ -304,6 +520,7 @@ export class TraceRecorder {
   private gps: TraceGpsSample[] = [];
   private camera: TraceCameraSample[] = [];
   private events: TraceEvent[] = [];
+  private swipeEntries: SwipeTraceEntry[] = [];
   private programmaticByKey = new Map<string, TraceProgrammaticCount>();
   /** Por segundo: conteos + intervalos de rAF (máx. 128 por segundo). */
   private perfBySecond = new Map<
@@ -522,6 +739,16 @@ export class TraceRecorder {
       this.events.splice(0, this.events.length - MAX_EVENTS);
   }
 
+  /**
+   * Deslizador de confirmación: un evento ya normalizado por
+   * `lib/drive/swipe-trace.ts`. Nunca cambia la lógica del control.
+   */
+  recordSwipe(entry: SwipeTraceEntry): void {
+    this.swipeEntries.push(entry);
+    if (this.swipeEntries.length > MAX_SWIPE)
+      this.swipeEntries.splice(0, this.swipeEntries.length - MAX_SWIPE);
+  }
+
   recordFollow(followDriver: boolean, navigatingWithRoute: boolean): void {
     this.events.push({ t: Date.now(), kind: "follow", followDriver, navigatingWithRoute });
     if (this.events.length > MAX_EVENTS)
@@ -535,6 +762,11 @@ export class TraceRecorder {
       stepIndex?: number | null;
       maneuverType?: string | null;
       instruction?: string | null;
+      fixWithin20mRecent?: boolean | null;
+      msSinceFix20m?: number | null;
+      pickupConfirmed?: boolean | null;
+      /** Tipo de pedido (la recolección de restaurante no tiene acción). */
+      serviceKind?: string | null;
     }
   ): void {
     this.events.push({
@@ -545,6 +777,10 @@ export class TraceRecorder {
       stepIndex: context?.stepIndex ?? null,
       maneuverType: context?.maneuverType ?? null,
       instruction: context?.instruction ?? null,
+      fixWithin20mRecent: context?.fixWithin20mRecent ?? null,
+      msSinceFix20m: context?.msSinceFix20m ?? null,
+      pickupConfirmed: context?.pickupConfirmed ?? null,
+      serviceKind: context?.serviceKind ?? null,
     });
     if (this.events.length > MAX_EVENTS)
       this.events.splice(0, this.events.length - MAX_EVENTS);
@@ -558,6 +794,7 @@ export class TraceRecorder {
     this.gps = [];
     this.camera = [];
     this.events = [];
+    this.swipeEntries = [];
     this.programmaticByKey.clear();
     this.perfBySecond.clear();
   }
@@ -652,6 +889,7 @@ export class TraceRecorder {
       events: this.events,
       programmaticEvents: [...this.programmaticByKey.values()].sort((a, b) => a.t - b.t),
       perf: this.perfBuckets(),
+      swipe: this.swipeEntries,
       route: this.routeSnapshot,
       timings: TraceRecorder.collectTimings(),
     };

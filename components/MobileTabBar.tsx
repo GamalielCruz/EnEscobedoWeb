@@ -209,7 +209,7 @@ export function MobileTabBar() {
             style={{ bottom: "calc(13.25rem + env(safe-area-inset-bottom))" }}
             onClick={() => setIsBasketMenuOpen(false)}
           >
-            <MobileTabBarView tabs={tabs} className="w-full" />
+            <MobileTabBarView tabs={tabs} className="w-full" transparent />
           </div>
         )}
       </>

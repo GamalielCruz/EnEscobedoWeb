@@ -40,6 +40,7 @@ export type OrderTrackingInput = {
   mandadoEnRuta?: boolean;
   /** Sello del repartidor al recoger el pedido en la tienda (restaurantes). */
   driverPickupCompletedAt?: string | null;
+  restaurantPickedUpAt?: string | null;
 };
 
 const TERMINAL_CANCELLATIONS = new Set(["cancelled", "failed", "expired"]);
@@ -62,7 +63,7 @@ export function deriveCustomerPhase(order: OrderTrackingInput): CustomerTracking
   if (TERMINAL_CANCELLATIONS.has(orderStatus)) return "cancelled";
   if (TERMINAL_SUCCESS.has(orderStatus)) return "delivered";
 
-  const driverPickedUp = Boolean(order.driverPickupCompletedAt);
+  const driverPickedUp = Boolean(order.driverPickupCompletedAt || order.restaurantPickedUpAt);
 
   if (orderStatus === "shipped") {
     // Mandado: mandadoEnRuta solo es válido tras recolección explícita.

@@ -26,6 +26,8 @@ import {
   XCircle,
   LocateFixed,
   Home as HomeIcon,
+  WifiOff,
+  Satellite,
 } from "lucide-react";
 import { DriveNavBar, type DriveNavPhase } from "@/components/drive/DriveNavBar";
 import { DriveTripSheet } from "@/components/drive/DriveTripSheet";
@@ -57,7 +59,21 @@ import { useDriverState, type DriverOrder, type DriverOffer } from "@/hooks/useD
 import { useDriverLocation } from "@/hooks/useDriverLocation";
 import { useWakeLock } from "@/hooks/useWakeLock";
 import { useDeviceOrientation } from "@/hooks/useDeviceOrientation";
-import { TraceRecorder } from "@/lib/drive/trace-recorder";
+import {
+  TraceRecorder,
+  nearestPointOnPath,
+  nearestPointOnPathByProgress,
+} from "@/lib/drive/trace-recorder";
+import { stageActionFor, stageActionGapMessage } from "@/lib/drive/stage-action";
+import { recordSwipeTrace, setSwipeTraceSink } from "@/lib/drive/swipe-trace";
+import { createRouteDirectionTracker } from "@/lib/drive/route-direction";
+import {
+  ROUTE_CLEAR_GRACE_MS,
+  ROUTE_FORCE_RETRY_MS,
+  shouldApplyRouteRefresh,
+  shouldClearRouteOnTargetChange,
+  shouldForceRouteRetry,
+} from "@/lib/drive/route-refresh";
 import {
   applyGpsFix,
   courseAgeMs,
@@ -110,9 +126,18 @@ import {
 import { createDriveHeadingResolver } from "@/lib/drive/heading-resolver";
 import {
   computeGuidance,
+  isGpsWeak,
   nextGuidanceState,
+  shouldHideManeuverDistance,
+  shouldHoldLastGuidance,
   type GuidanceState,
 } from "@/lib/drive/guidance";
+import {
+  OFFLINE_LABEL,
+  STYLE_RETRY_MS,
+  browserOnline,
+  routeRecalcNotice,
+} from "@/lib/drive/connection";
 
 // ── Map config ─────────────────────────────────────────────────────
 
@@ -427,6 +452,37 @@ function resetDriverMarkerIconBucket(): void {
   lastDriverIconBucket = null;
 }
 
+/**
+ * Fase 6-A1: distancia del centro del puck a la PUNTA de la flecha, en px.
+ * El SVG mide 44 px con la flecha de (0,-8.5) en su viewBox centrado; se
+ * dibuja a 44 px, así que 8.5 px de viewBox = 8.5 px de pantalla.
+ */
+const ARROW_TIP_PX = 8.5;
+
+/**
+ * Punta de la flecha en px del contenedor, con la MISMA cuantización de 10°
+ * que `applyDriverMarkerIcon` aplica al marcador: la medición corresponde a
+ * lo que está pintado, no a un rumbo ideal.
+ */
+function driverArrowTipPx(
+  puckPx: { x: number; y: number },
+  driverHeadingDeg: number | null,
+  mapBearingDeg: number | null
+): { x: number; y: number } | null {
+  if (driverHeadingDeg == null || !Number.isFinite(driverHeadingDeg)) return null;
+  const relative =
+    mapBearingDeg == null
+      ? normalizeDeg(driverHeadingDeg)
+      : shortestAngleDelta(driverHeadingDeg, mapBearingDeg);
+  const bucket =
+    Math.round(normalizeDeg(relative) / ICON_BUCKET_DEG) % ICON_BUCKET_COUNT;
+  const theta = (bucket * ICON_BUCKET_DEG) * (Math.PI / 180);
+  return {
+    x: puckPx.x + ARROW_TIP_PX * Math.sin(theta),
+    y: puckPx.y - ARROW_TIP_PX * Math.cos(theta),
+  };
+}
+
 // Pines de destino (store/entrega) movidos a DriveDestinationPins (Fase 4):
 // variantes standard/arriving pre-generadas con swap por evento de etapa.
 
@@ -459,21 +515,17 @@ function normalizeDispatchStatus(value: string | null | undefined): string {
 }
 
 function getRestaurantAction(order: DriverOrder): { label: string; action: string; icon: React.ReactNode } {
-  // Un pedido que ya está en `activeOrder` está ASIGNADO a este repartidor
-  // (la consulta filtra por repartidorAsignado + status shipped): su único
-  // tramo pendiente es la recolección, salvo que ya esté en la puerta. Antes,
-  // cualquier `dispatchStatus` no contemplado (p. ej. un pedido re-despachado
-  // que conservó "waiting_for_driver") caía en "view": la tarjeta y los
-  // marcadores aparecían pero SIN etapa, y por tanto sin ruta ni navegación.
+  // El pedido ya está asignado a este repartidor. La recolección puede
+  // aparecer con el campo nuevo o con el sello previo de la app.
   const dispatchStatus = normalizeDispatchStatus(order.dispatchStatus);
   if (dispatchStatus === "at_door") {
     return { label: "CONFIRMAR ENTREGA", action: "delivered", icon: <CheckCircle className="h-4 w-4" /> };
   }
-  // Recolección YA registrada (por el repartidor en la app o por la tienda,
-  // que deja dispatchStatus="not_required"): el tramo pendiente es la entrega
-  // al cliente. Sin esto el pedido mandaba a la tienda para siempre —el
-  // "bucle" de llegada a la recolección— y nunca aparecía la ruta al cliente.
-  if (order.driverPickupCompletedAt || dispatchStatus === "not_required") {
+  if (
+    order.restaurantPickedUpAt ||
+    order.driverPickupCompletedAt ||
+    dispatchStatus === "not_required"
+  ) {
     return { label: "ENTREGA", action: "navigate_delivery", icon: <MapPin className="h-4 w-4" /> };
   }
   return { label: "RECOLECCIÓN", action: "navigate_pickup", icon: <MapPin className="h-4 w-4" /> };
@@ -494,8 +546,12 @@ function simActionPlanFor(order: DriverOrder, stage: "at_pickup" | "at_delivery"
   const mandadoState = order.mandadoState;
 
   if (stage === "at_pickup") {
-    // Restaurante: la recolección la sella el repartidor (driverPickupCompletedAt).
-    if (!isMandado) return ["picked_up"];
+    // Restaurante: una recolección ya sellada no se vuelve a enviar.
+    if (!isMandado) {
+      return order.restaurantPickedUpAt || order.driverPickupCompletedAt
+        ? []
+        : ["picked_up"];
+    }
     if (mandadoState === "assigned") return ["pickup_arrival", "picked_up"];
     if (mandadoState === "pickup_arrival") return ["picked_up"];
     return []; // Ya recogido (en_route o posterior): nada que hacer.
@@ -948,7 +1004,7 @@ const DEMO_OFFER_BASE: Omit<DriverOffer, "offerExpiresAt" | "serverNow"> = {
 // ── Main component ─────────────────────────────────────────────────
 
 export default function DrivePage() {
-  const { isSignedIn } = useAuth();
+  const { isSignedIn, userId } = useAuth();
   const mountMarkedRef = useRef(false);
   if (!mountMarkedRef.current) {
     mountMarkedRef.current = true;
@@ -965,8 +1021,29 @@ export default function DrivePage() {
   if (TRACE_REC_ENABLED && traceRecorderRef.current == null) {
     traceRecorderRef.current = new TraceRecorder();
   }
-  const { state, loading, error: stateError, refetch } = useDriverState({
+
+  // Traza del deslizador "desliza para confirmar" (staging): el componente no
+  // conoce el grabador; publica sus eventos a un sumidero que aquí se conecta.
+  // Sin grabador (producción) el sumidero queda sin conectar y no se graba nada.
+  useEffect(() => {
+    if (!TRACE_REC_ENABLED) return;
+    const recorder = traceRecorderRef.current;
+    if (!recorder) return;
+    return setSwipeTraceSink((entry) => recorder.recordSwipe(entry));
+  }, [TRACE_REC_ENABLED]);
+  const {
+    state,
+    loading,
+    error: stateError,
+    refetch,
+    networkDown,
+    restoredFromSnapshot,
+  } = useDriverState({
     enabled: isSignedIn === true,
+    // Fase 10 (punto 2): el snapshot se atribuye al usuario y se borra al
+    // cerrar sesión (`signedOut` solo cuando Clerk lo afirma, no al cargar).
+    ownerId: userId ?? null,
+    signedOut: isSignedIn === false,
   });
   const {
     location: gpsLocation,
@@ -984,6 +1061,10 @@ export default function DrivePage() {
   // pobre no mueve la posición visual.
   const firstGoodFixSeenRef = useRef(false);
   if (gpsAccuracy != null && gpsAccuracy <= 20) firstGoodFixSeenRef.current = true;
+  // Fase 6-A3: instante del último fix ≤20 m (se marca al RECIBIR el fix) y de
+  // la confirmación de recolección desde la UI. Solo diagnóstico de traza.
+  const lastGoodFixAtRef = useRef<number | null>(null);
+  const pickupConfirmedAtRef = useRef<number | null>(null);
   // Fase 4-B: la primera posición visual que NO vino de GPS se reemplaza por
   // el primer fix ≤50 m (snap) y se refina al primer ≤20 m. La guía no calcula
   // progreso hasta ese fix bueno; cámara y resolvedor comparten la posición
@@ -1040,6 +1121,23 @@ export default function DrivePage() {
   const [cameraIntervalMs, setCameraIntervalMs] = useState<16 | 33>(33);
   const cameraIntervalRef = useRef<16 | 33>(33);
   cameraIntervalRef.current = cameraIntervalMs;
+  // Fase 6-A2 (solo staging): con el A/B activo el puck se dibuja en el GPS
+  // CRUDO (sin interpolación) para separar el desfase de POSICIÓN del de
+  // rumbo/render. No cambia la navegación: la cámara y la guía siguen usando
+  // la posición visual.
+  const [rawPuckDebug, setRawPuckDebug] = useState(false);
+  const rawPuckDebugRef = useRef(false);
+  rawPuckDebugRef.current = rawPuckDebug;
+  // Fase 6-A4: último tramo de la polilínea donde cayó el puck, para buscar
+  // el punto más cercano POR PROGRESO (no globalmente, que salta de eje).
+  const routeProgressSegRef = useRef<number | null>(null);
+  // Fase 7: proyector POSICIÓN + RUMBO. El del loop decide qué punto se dibuja
+  // y a qué punto se ancla la cámara; el otro mide la traza, con estado
+  // independiente para que el muestreo a 5 Hz no mueva la referencia del loop.
+  const routeDirectionRef = useRef(createRouteDirectionTracker());
+  const traceRouteDirectionRef = useRef(createRouteDirectionTracker());
+  /** Fase 7-D: el frame más reciente dibujó el puck sobre la ruta. */
+  const puckRouteSnappedRef = useRef(false);
   // CIERRE DEL PANEL DE PEDIDO: al tocar el mapa la página incrementa este
   // token y el panel colapsa de inmediato (sin capa alguna sobre el mapa).
   const [tripSheetCollapseToken, setTripSheetCollapseToken] = useState(0);
@@ -1077,21 +1175,53 @@ export default function DrivePage() {
   // Mientras se resuelve se muestra el loader del mapa.
   const [driveStyle, setDriveStyle] = useState<StyleSpecification | null>(null);
   const [driveStyleReady, setDriveStyleReady] = useState(false);
+  // Fase 9 (punto 4): el estilo no se pudo traer y NO hay red. Antes se
+  // marcaba listo igual y el mapa caía al fallback `mapbox://`, que también
+  // necesita descargarse: quedaba un spinner infinito sobre un mapa vacío.
+  const [styleOffline, setStyleOffline] = useState(false);
+  const [styleAttempt, setStyleAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     markDrive("style-request");
     loadDriveMapStyle().then((style) => {
       if (cancelled) return;
-      markDrive("style-ready");
-      measureDrive("style", "style-request", "style-ready");
-      setDriveStyle(style);
+      if (style) {
+        markDrive("style-ready");
+        measureDrive("style", "style-request", "style-ready");
+        setDriveStyle(style);
+        setStyleOffline(false);
+        setDriveStyleReady(true);
+        return;
+      }
+      // Sin estilo: si hay red se mantiene el comportamiento de siempre (el
+      // fallback `mapbox://` sí puede descargarse). Sin red NO se marca listo:
+      // se muestra «Sin conexión, reintentando» y se reintenta al volver.
+      if (browserOnline() === false) {
+        setStyleOffline(true);
+        return;
+      }
+      setStyleOffline(false);
+      setDriveStyle(null);
       setDriveStyleReady(true);
     });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [styleAttempt]);
+
+  // Reintento del estilo sin red: al volver la conexión (inmediato) y por
+  // temporizador acotado mientras siga caído (iOS no siempre emite `online`).
+  useEffect(() => {
+    if (!styleOffline) return;
+    const retry = () => setStyleAttempt((n) => n + 1);
+    const timer = setInterval(retry, STYLE_RETRY_MS);
+    window.addEventListener("online", retry);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("online", retry);
+    };
+  }, [styleOffline]);
   // Alias histórico: antes indicaba que el script de Google Maps había
   // cargado. Con Mapbox el mapa se carga solo y expone `mapReady`.
   const mapsLoaded = mapReady;
@@ -1253,6 +1383,9 @@ export default function DrivePage() {
 
   // Navigation target real, según la etapa del pedido: navigate_pickup →
   // recolección, navigate_delivery → entrega (coordenadas exactas del pedido).
+  // Un restaurante YA recogido también llega aquí como navigate_delivery
+  // (getRestaurantAction usa restaurantPickedUpAt), así que tiene ruta y guía
+  // hacia el cliente sin pasar por WhatsApp.
   const realNavTarget = useMemo(() => {
     if (!activeOrder) return null;
     const action = orderAction?.action;
@@ -1278,6 +1411,18 @@ export default function DrivePage() {
   /** Último tick de reintento ya aplicado como `force` (ver efecto de ruta). */
   const routeForceTickRef = useRef(0);
   const prevNavKeyRef = useRef<string | null>(null);
+  /** Descartar la ruta tras la gracia si el objetivo sigue ausente. */
+  const routeClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Antes de este instante no se fuerza otro reintento de ruta. */
+  const routeForceRetryAtRef = useRef(0);
+  /**
+   * Fase 9 (punto 3): un desvío real no se pudo recalcular por falta de red.
+   * La línea vieja se conserva y la tarjeta avisa «Sin señal, recalculo al
+   * reconectar» en lugar de quedarse en un «Recalculando…» mudo.
+   */
+  const [recalcDeferred, setRecalcDeferred] = useState(false);
+  /** ¿Estaba caída la red en el render anterior? (transición → online). */
+  const wasNetworkDownRef = useRef(false);
   /** Último destino para el que el SIMULADOR ya pidió la ruta (ver más abajo). */
   const simRouteKeyRef = useRef<string | null>(null);
   /** Antes de este instante no se reintenta la ruta de la simulación. */
@@ -1478,15 +1623,32 @@ export default function DrivePage() {
 
   useEffect(() => {
     const navKey = navTarget ? `${navTarget.lat},${navTarget.lng}` : null;
-    if (prevNavKeyRef.current !== navKey) {
+    if (shouldClearRouteOnTargetChange(prevNavKeyRef.current, navKey)) {
       // Cambió el tramo (recolección → entrega o viceversa): descartar la
       // ruta anterior para no dibujarla durante el tramo equivocado.
       setRoadRoute(null);
-      prevNavKeyRef.current = navKey;
       simRouteKeyRef.current = null;
-      // El tramo nuevo merece un primer intento que no herede la caché de
-      // fallos del tramo anterior (ver `force` más abajo).
       routeForceTickRef.current = 0;
+    }
+    if (navKey) {
+      if (prevNavKeyRef.current !== navKey) {
+        prevNavKeyRef.current = navKey;
+        simRouteKeyRef.current = null;
+        routeForceTickRef.current = 0;
+      }
+      if (routeClearTimerRef.current != null) {
+        clearTimeout(routeClearTimerRef.current);
+        routeClearTimerRef.current = null;
+      }
+    } else if (prevNavKeyRef.current != null && routeClearTimerRef.current == null) {
+      // Un parpadeo del sondeo no borra la ruta viva; si el objetivo sigue
+      // ausente al vencer la gracia, entonces se descarta.
+      routeClearTimerRef.current = setTimeout(() => {
+        routeClearTimerRef.current = null;
+        prevNavKeyRef.current = null;
+        simRouteKeyRef.current = null;
+        setRoadRoute(null);
+      }, ROUTE_CLEAR_GRACE_MS);
     }
     if (!navTarget || !mapsLoaded) {
       return;
@@ -1527,16 +1689,28 @@ export default function DrivePage() {
     const force = routeRetryTick > 0 && routeForceTickRef.current !== routeRetryTick;
     if (force) routeForceTickRef.current = routeRetryTick;
     markDrive("route-request");
-    // Sin cleanup que cancele: cada tick de GPS (y cada reintento) re-dispara
-    // este efecto, y descartar la respuesta en vuelo hacía que una petición
-    // más lenta que el tick no se aplicara NUNCA. La respuesta se aplica solo
-    // si sigue siendo el tramo vigente; si no, se ignora.
+    // Sin cleanup que cancele: cada tick de GPS y cada reintento pueden volver
+    // a disparar este efecto. La respuesta solo se aplica al tramo vigente.
     getRoadRoute(currentLocation, navTarget, force).then((route) => {
-      if (prevNavKeyRef.current !== navKey) return; // tramo cambiado
-      if (!route) return; // fallo: lo resuelve el reintento programado
+      if (prevNavKeyRef.current !== navKey) return;
       markDrive("route-ready");
       measureDrive("route", "route-request", "route-ready");
-      setRoadRoute(route);
+      if (shouldApplyRouteRefresh(route)) {
+        setRoadRoute(route);
+        setRecalcDeferred(false);
+        return;
+      }
+      // Un fallo transitorio no borra la ruta actual. Si aún no hay una ruta,
+      // fuerza un reintento acotado además del reintento periódico.
+      if (shouldForceRouteRetry(!roadRoute, Date.now(), routeForceRetryAtRef.current)) {
+        routeForceRetryAtRef.current = Date.now() + ROUTE_FORCE_RETRY_MS;
+        getRoadRoute(currentLocation, navTarget, true).then((retry) => {
+          if (retry && prevNavKeyRef.current === navKey) {
+            setRoadRoute(retry);
+            setRecalcDeferred(false);
+          }
+        });
+      }
     });
   }, [
     currentLocation,
@@ -1550,10 +1724,7 @@ export default function DrivePage() {
     routeRetryTick,
   ]);
 
-  // Reintento de la ruta real: mientras el destino vigente no tenga geometría
-  // (petición fallida, sin respuesta o descartada por cambio de tramo) se
-  // vuelve a pedir cada REAL_ROUTE_RETRY_MS. Se detiene en cuanto la ruta del
-  // tramo actual existe, al cambiar de etapa o al desaparecer el pedido.
+  // Reintenta mientras no haya geometría para el tramo actual.
   useEffect(() => {
     if (sim.active || !mapsLoaded || !navTarget || !driverHasLocation) return;
     if (routeTargets(roadRoute, navTarget)) return;
@@ -1563,6 +1734,17 @@ export default function DrivePage() {
     );
     return () => window.clearTimeout(timer);
   }, [sim.active, mapsLoaded, navTarget, driverHasLocation, roadRoute, routeRetryTick]);
+
+  // La gracia de descarte no debe sobrevivir al desmontaje de la página.
+  useEffect(
+    () => () => {
+      if (routeClearTimerRef.current != null) {
+        clearTimeout(routeClearTimerRef.current);
+        routeClearTimerRef.current = null;
+      }
+    },
+    []
+  );
 
   // Al detener el simulador se permite volver a pedir la ruta en el próximo
   // intento (la marca por destino se limpia).
@@ -1597,6 +1779,33 @@ export default function DrivePage() {
     return phase;
   }, [sim.active, sim.stage, orderAction, currentLocation, pickupPoint, deliveryPoint]);
 
+  // ── Etapa sin acción de servidor (hoy: recolección de restaurante) ──
+  // El control no se pinta para no prometer una acción muda; la traza registra
+  // el caso UNA vez por pedido+etapa para no inundar el buffer.
+  const stageActionGap = stageActionGapMessage(navPhase, activeOrder?.serviceKind ?? null);
+  const stageActionGapKey = stageActionGap
+    ? `${activeOrder?.orderNumber ?? "-"}:${navPhase}`
+    : null;
+  const lastStageActionGapRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!TRACE_REC_ENABLED || !stageActionGapKey || !stageActionGap) return;
+    if (lastStageActionGapRef.current === stageActionGapKey) return;
+    lastStageActionGapRef.current = stageActionGapKey;
+    recordSwipeTrace({
+      type: "stage-action-gap",
+      stage: navPhase,
+      serviceKind: activeOrder?.serviceKind ?? null,
+      reason: "control-suppressed",
+      result: stageActionGap,
+    });
+  }, [
+    TRACE_REC_ENABLED,
+    stageActionGapKey,
+    stageActionGap,
+    navPhase,
+    activeOrder?.serviceKind,
+  ]);
+
   // ── Marcado de llegada en segundo plano (geocerca) ─────────────
   // Silencioso e idempotente: si falla, la confirmación manual sigue
   // funcionando. Un solo intento por pedido+acción hasta que cambie la etapa.
@@ -1616,7 +1825,11 @@ export default function DrivePage() {
     []
   );
   useEffect(() => {
-    if (sim.active || !activeOrder || !navPhase || !currentLocation) return;
+    // Fase 9 (punto 2): con el estado restaurado de un snapshot (aún sin
+    // confirmar por red) NO se disparan acciones automáticas de servidor: el
+    // snapshot es de solo lectura. El marcado de llegada se hará con el
+    // primer estado confirmado.
+    if (sim.active || restoredFromSnapshot || !activeOrder || !navPhase || !currentLocation) return;
     const action =
       navPhase === "at_pickup"
         ? "pickup_arrival"
@@ -1635,13 +1848,37 @@ export default function DrivePage() {
     if (arrivalMarkedRef.current === key) return;
     arrivalMarkedRef.current = key;
     void markArrival(activeOrder.orderNumber, action);
-  }, [navPhase, activeOrder, currentLocation, pickupPoint, deliveryPoint, sim.active, markArrival]);
+  }, [
+    navPhase,
+    activeOrder,
+    currentLocation,
+    pickupPoint,
+    deliveryPoint,
+    sim.active,
+    restoredFromSnapshot,
+    markArrival,
+  ]);
 
   // Fase 4 — "llegando" SOLO con ruta del tramo vigente (ver routeOnLeg).
 
   // Progreso + siguiente maniobra basados en la geometría REAL de la ruta y
   // en los steps de Directions (no se hace ninguna llamada extra a Google).
-  const guidance = useMemo(() => {
+  // Fase 9 (punto 5): forma explícita para poder conservar la ÚLTIMA guía
+  // cuando el cálculo no puede producir una nueva (`stale`).
+  type LegGuidance = {
+    total: number;
+    remaining: number;
+    remainingSeconds: number | null;
+    instruction: string | null;
+    maneuver: string | null;
+    street: string | null;
+    distanceToManeuver: number | null;
+    stepIndex: number | null;
+    fractionCompleted: number;
+    stale: boolean;
+  };
+  const [lastLegGuidance, setLastLegGuidance] = useState<LegGuidance | null>(null);
+  const guidance = useMemo<LegGuidance | null>(() => {
     if (!roadRoute?.path || roadRoute.path.length < 2) return null;
     // Fase 4-B: sin un fix ≤20 m no hay progreso ni distancia de maniobra. La
     // tarjeta muestra «Dirígete…» (o «Comienza tu viaje») y el zoom por
@@ -1700,8 +1937,86 @@ export default function DrivePage() {
       // Paso activo de la ruta (para registrar la etapa en la traza).
       stepIndex: g.stepIndex,
       fractionCompleted: g.fractionCompleted,
+      stale: false,
     };
   }, [roadRoute, currentLocation, gpsAccuracy, sim.active, navigationPositionReady]);
+
+  // ── Fase 9 (punto 5): la tarjeta no cae a «Dirígete…» con ruta viva ──
+  // Si el cálculo actual no produce guía (GPS degradado, arranque sin fix
+  // bueno, geometría degenerada) se conserva la última del MISMO tramo. La
+  // marca «GPS débil» (gracia de 8 s, ver `lib/drive/guidance.ts`) avisa de
+  // que la distancia mostrada puede estar congelada.
+  const routeAlive = Boolean(roadRoute?.path && roadRoute.path.length >= 2);
+  const guidanceLegKey = roadRoute?.destination
+    ? `${roadRoute.destination.lat.toFixed(5)},${roadRoute.destination.lng.toFixed(5)}`
+    : null;
+  const lastGuidanceLegRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (lastGuidanceLegRef.current !== guidanceLegKey) {
+      // Tramo nuevo (o sin ruta): la guía anterior no sirve.
+      lastGuidanceLegRef.current = guidanceLegKey;
+      setLastLegGuidance(guidance ?? null);
+      return;
+    }
+    if (!guidance) return;
+    // Sin setState si nada visible cambió: los fixes llegan a ~1 Hz y cada
+    // render re-renderiza un árbol grande.
+    setLastLegGuidance((prev) =>
+      prev &&
+      prev.instruction === guidance.instruction &&
+      prev.maneuver === guidance.maneuver &&
+      prev.distanceToManeuver === guidance.distanceToManeuver &&
+      prev.stepIndex === guidance.stepIndex &&
+      prev.fractionCompleted === guidance.fractionCompleted &&
+      prev.total === guidance.total
+        ? prev
+        : guidance
+    );
+  }, [guidance, guidanceLegKey]);
+
+  const holdLastGuidance = shouldHoldLastGuidance({
+    routeAlive,
+    hasFreshGuidance: guidance != null,
+  });
+  /** Guía que RENDERIZA la tarjeta (fresca, o la última del tramo). */
+  const navGuidance: LegGuidance | null = holdLastGuidance
+    ? (lastLegGuidance ?? guidance)
+    : guidance;
+
+  // «GPS débil»: solo se re-evalúa 1 vez por segundo y el setState únicamente
+  // ocurre al cambiar el booleano (nunca por frame).
+  const [gpsWeak, setGpsWeak] = useState(false);
+  // Fase 10 (punto 3): a los `GPS_STALE_DISTANCE_MS` (30 s) la posición
+  // visual lleva demasiado tiempo sin corregirse y la distancia «en X m»
+  // sería una cifra congelada. Se oculta la distancia (la maniobra y el
+  // aviso «GPS débil» de los 8 s se quedan igual).
+  const [gpsDistanceStale, setGpsDistanceStale] = useState(false);
+  useEffect(() => {
+    const evaluate = () => {
+      const last = lastGoodFixAtRef.current;
+      const msSinceGoodFix = last == null ? null : Date.now() - last;
+      const next =
+        sim.active || !routeAlive
+          ? false
+          : isGpsWeak({
+              routeAlive,
+              navigationReady: navigationPositionReady,
+              msSinceGoodFix,
+            });
+      const nextStale = sim.active
+        ? false
+        : shouldHideManeuverDistance({
+            routeAlive,
+            navigationReady: navigationPositionReady,
+            msSinceGoodFix,
+          });
+      setGpsWeak((prev) => (prev === next ? prev : next));
+      setGpsDistanceStale((prev) => (prev === nextStale ? prev : nextStale));
+    };
+    evaluate();
+    const id = setInterval(evaluate, 1_000);
+    return () => clearInterval(id);
+  }, [routeAlive, navigationPositionReady, sim.active]);
 
   // Fase 4 — "llegando" SOLO con ruta del tramo vigente. Al voltear de tramo
   // (recolección → entrega), la guidance del tramo anterior (~30 m restantes)
@@ -1899,6 +2214,12 @@ export default function DrivePage() {
     }
   }, [realLocation, gpsAccuracy, sim.active]);
 
+  // Fase 6-A3: sello del último fix ≤20 m (el que habilita la guía).
+  useEffect(() => {
+    if (sim.active || gpsAccuracy == null || gpsAccuracy > 20) return;
+    lastGoodFixAtRef.current = Date.now();
+  }, [realLocation, gpsAccuracy, sim.active]);
+
   useEffect(() => {
     traceRecorderRef.current?.setCameraInterval(cameraIntervalMs);
   }, [cameraIntervalMs]);
@@ -1934,8 +2255,8 @@ export default function DrivePage() {
     navTarget && mapsLoaded && driverHasLocation && roadRoute?.path
   );
 
-  // Pantalla encendida durante la navegación (como Waze/Google Maps).
-  useWakeLock(navigatingWithRoute);
+  // Pantalla encendida mientras la app está abierta (no solo al navegar).
+  useWakeLock(true);
 
   // Ref de ruta para usarla en el loop de cámara sin re-suscribirlo.
   const roadRouteRef = useRef<RoadRoute | null>(roadRoute);
@@ -2048,8 +2369,15 @@ export default function DrivePage() {
     if (!rec) return;
     if (!roadRoute || roadRoute.path.length < 2) {
       rec.setRoute(null);
+      routeProgressSegRef.current = null;
+      routeDirectionRef.current.reset();
+      traceRouteDirectionRef.current.reset();
       return;
     }
+    // Ruta nueva ⇒ el progreso anterior no sirve como ventana de búsqueda.
+    routeProgressSegRef.current = null;
+    routeDirectionRef.current.reset();
+    traceRouteDirectionRef.current.reset();
     rec.setRoute({
       destination: roadRoute.destination,
       distanceMeters: roadRoute.distanceMeters,
@@ -2082,6 +2410,14 @@ export default function DrivePage() {
         stepIndex: guidance?.stepIndex ?? null,
         maneuverType: guidance?.maneuver ?? null,
         instruction: guidance?.instruction ?? null,
+        // Fase 6-A3: sin fix ≤20 m reciente la posición visual (y la guía)
+        // se congelan; y la confirmación de recolección cambia la etapa.
+        fixWithin20mRecent:
+          lastGoodFixAtRef.current != null && Date.now() - lastGoodFixAtRef.current <= 5_000,
+        msSinceFix20m:
+          lastGoodFixAtRef.current != null ? Date.now() - lastGoodFixAtRef.current : null,
+        pickupConfirmed: pickupConfirmedAtRef.current != null,
+        serviceKind: activeOrder?.serviceKind ?? null,
       }
     );
   }, [
@@ -2101,13 +2437,118 @@ export default function DrivePage() {
       if (!map || !rec) return;
       const center = map.getCenter();
       const vehicle = visualPosRef.current;
+      const mapBearing = map.getBearing();
       const resolverState = driveHeadingResolverRef.current?.state ?? null;
       const dbg = resolverState?.debug ?? null;
-      let puckPxY: number | null = null;
+      const driverHeading = visualHeadingRef.current;
+      const routePath = roadRouteRef.current?.path ?? null;
+
+      // ── Fase 6-A1: desfase flecha ↔ ruta en PÍXELES ──
+      // Se mide desde la PUNTA de la flecha (no desde el centro del puck) y
+      // se busca la ruta desde ahí: en recta el valor es ≈0 y el número mide
+      // desviación lateral, no el avance propio de la punta.
+      const measureArrow = (pos: RoutePoint) => {
+        const puck = map.project([pos.lng, pos.lat]);
+        const tip = driverArrowTipPx(puck, driverHeading, mapBearing);
+        if (!tip || !routePath) {
+          return {
+            puck,
+            tip,
+            nearestPx: null as { x: number; y: number } | null,
+            offsetPx: null as number | null,
+          };
+        }
+        const tipPos = map.unproject([tip.x, tip.y]);
+        const near = nearestPointOnPath(routePath, tipPos.lat, tipPos.lng);
+        if (!near) return { puck, tip, nearestPx: null as { x: number; y: number } | null, offsetPx: null as number | null };
+        const nearestPx = map.project([near.lng, near.lat]);
+        return {
+          puck,
+          tip,
+          nearestPx,
+          offsetPx: Math.hypot(tip.x - nearestPx.x, tip.y - nearestPx.y),
+        };
+      };
+      type ArrowMeasure = ReturnType<typeof measureArrow>;
+
+      // Fase 6-A2: qué posición se DIBUJA (visual normal / GPS crudo en A/B).
+      // La medición se guarda SIEMPRE de las dos, para poder comparar aunque
+      // el A/B esté apagado.
+      const rawTarget = followTargetRef.current;
+      const drawnRaw = rawPuckDebugRef.current && rawTarget != null;
+      const drawn = drawnRaw ? rawTarget : vehicle;
+      let puckPx: { x: number; y: number } | null = null;
+      let rawPuckPx: { x: number; y: number } | null = null;
+      let visualMeasure: ArrowMeasure | null = null;
+      let rawMeasure: ArrowMeasure | null = null;
       try {
-        puckPxY = map.project([vehicle.lng, vehicle.lat]).y;
+        puckPx = map.project([drawn.lng, drawn.lat]);
+        visualMeasure = measureArrow(vehicle);
+        if (rawTarget) {
+          rawPuckPx = map.project([rawTarget.lng, rawTarget.lat]);
+          rawMeasure = measureArrow(rawTarget);
+        }
       } catch {
-        puckPxY = null;
+        puckPx = null;
+        rawPuckPx = null;
+        visualMeasure = null;
+        rawMeasure = null;
+      }
+      const puckPxX = puckPx?.x ?? null;
+      const puckPxY = puckPx?.y ?? null;
+      // La guarda de anclaje mide SIEMPRE el puck visual (el ancla pertenece
+      // a la cámara de seguimiento, no al A/B de dibujo).
+      const anchorPuckY = visualMeasure?.puck.y ?? null;
+      // Fase 7-D: referencia de ruta del SENTIDO DE MARCHA (posición + rumbo)
+      // medida dos veces: sobre el GPS crudo (error de carril real) y sobre el
+      // puck dibujado (corrección aplicada). El tracker de la traza es propio
+      // para no alterar la ventana de progreso del loop de seguimiento.
+      const traceHeading = resolverState?.acceptedHeading ?? null;
+      const traceNow = Date.now();
+      const rawFix = followTargetRef.current ?? vehicle;
+      const gpsHit = routePath
+        ? traceRouteDirectionRef.current.project(
+            routePath,
+            rawFix,
+            traceHeading,
+            traceNow
+          )
+        : null;
+      const puckHit = routePath
+        ? traceRouteDirectionRef.current.project(
+            routePath,
+            vehicle,
+            traceHeading,
+            traceNow
+          )
+        : null;
+      const nearest = gpsHit;
+      // Medición GLOBAL (sin filtro de rumbo): sigue siendo la referencia para
+      // detectar que la búsqueda global saltaría de eje.
+      const globalNearest = routePath
+        ? nearestPointOnPath(routePath, vehicle.lat, vehicle.lng)
+        : null;
+      // Fase 6-A4: la misma distancia buscando SOLO por progreso.
+      const progressHit = routePath
+        ? nearestPointOnPathByProgress(
+            routePath,
+            vehicle.lat,
+            vehicle.lng,
+            routeProgressSegRef.current
+          )
+        : null;
+      if (progressHit) routeProgressSegRef.current = progressHit.segmentIndex;
+      // Escala REAL de pantalla (px/m): 10 m al norte proyectados junto al
+      // puck. No depende de la fórmula de tiles (256 vs 512) ni del pitch
+      // (que se registra aparte): convierte el desfase de px a metros.
+      let screenPxPerMeter: number | null = null;
+      try {
+        const a = map.project([vehicle.lng, vehicle.lat]);
+        const b = map.project([vehicle.lng, vehicle.lat + 10 / 110_540]);
+        const px = Math.hypot(a.x - b.x, a.y - b.y);
+        if (px > 0) screenPxPerMeter = px / 10;
+      } catch {
+        screenPxPerMeter = null;
       }
       // Banda visible: el requisito es 70–75 % del ÁREA VISIBLE (no de la
       // altura total del contenedor). Se registra para medirlo en el arnés.
@@ -2116,8 +2557,8 @@ export default function DrivePage() {
       // Si el puck MEDIDO (map.project) se desvía >5 % de la altura del
       // ancla durante >2 s, se registra un evento en la traza: el anclaje
       // dejó de aplicarse (p. ej. si Mapbox ignora el padding en un build).
-      if (puckPxY != null && band.containerHeight > 0) {
-        const deviation = Math.abs(puckPxY - band.anchorY) / band.containerHeight;
+      if (anchorPuckY != null && band.containerHeight > 0) {
+        const deviation = Math.abs(anchorPuckY - band.anchorY) / band.containerHeight;
         if (deviation > 0.05) {
           if (anchorMismatchSinceRef.current == null) {
             anchorMismatchSinceRef.current = Date.now();
@@ -2126,7 +2567,7 @@ export default function DrivePage() {
           if (lastsForMs > 2_000 && !anchorMismatchLoggedRef.current) {
             anchorMismatchLoggedRef.current = true;
             rec.recordAnchorMismatch({
-              puckPxY,
+              puckPxY: anchorPuckY,
               anchorPxY: band.anchorY,
               deviationFraction: deviation,
               lastsForMs,
@@ -2160,6 +2601,42 @@ export default function DrivePage() {
             : null,
         compassAvailable: deviceStateRef.current.available,
         puckPxY,
+        puckPxX,
+        puckSource: drawnRaw ? "raw" : "visual",
+        arrowTipPxX: visualMeasure?.tip?.x ?? null,
+        arrowTipPxY: visualMeasure?.tip?.y ?? null,
+        routeNearestPxX: visualMeasure?.nearestPx?.x ?? null,
+        routeNearestPxY: visualMeasure?.nearestPx?.y ?? null,
+        arrowOffsetPx: visualMeasure?.offsetPx ?? null,
+        rawPuckPxX: rawPuckPx?.x ?? null,
+        rawPuckPxY: rawPuckPx?.y ?? null,
+        rawArrowOffsetPx: rawMeasure?.offsetPx ?? null,
+        routeNearestLat: nearest?.lat ?? null,
+        routeNearestLng: nearest?.lng ?? null,
+        routeOffsetMeters: nearest?.distanceMeters ?? null,
+        routeSegmentBearingDeg: nearest?.bearingDeg ?? null,
+        routeHeadingDeltaDeg: nearest?.headingDeltaDeg ?? null,
+        routeSameDirection: nearest?.sameDirection ?? null,
+        puckRouteSnapped: puckRouteSnappedRef.current,
+        puckRouteOffsetMeters: puckHit?.distanceMeters ?? null,
+        routeOppositeSwitchCount: traceRouteDirectionRef.current.rejections,
+        pitch: map.getPitch(),
+        screenPxPerMeter,
+        arrowOffsetMeters:
+          visualMeasure?.offsetPx != null && screenPxPerMeter
+            ? visualMeasure.offsetPx / screenPxPerMeter
+            : null,
+        routeOffsetProgressMeters: progressHit?.distanceMeters ?? null,
+        routeNearestSegmentIndex:
+          nearest?.segmentIndex ?? progressHit?.segmentIndex ?? null,
+        // Solo cuenta como salto de eje si la global encontró otra línea
+        // >1 m más cercana MIENTRAS el seguimiento por progreso sigue a nivel
+        // de carril (≤8 m): una re-adquisición del GPS no es un salto de eje.
+        routeNearestAxisJump:
+          globalNearest != null && progressHit != null
+            ? progressHit.distanceMeters <= 8 &&
+              globalNearest.distanceMeters + 1 < progressHit.distanceMeters
+            : null,
         containerHeight: band.containerHeight,
         visibleTopPx: band.top,
         visibleBottomPx: band.bottom,
@@ -2443,6 +2920,8 @@ export default function DrivePage() {
           navigationReady: sim.active || navigationPositionReadyRef.current,
           mapBearing: map.getBearing?.() ?? 0,
           fixTs: followTargetTsRef.current,
+          // Fase 7-B: el target se proyecta al carril del sentido de marcha.
+          routeDirection: routeDirectionRef.current,
         }
       );
 
@@ -2453,6 +2932,7 @@ export default function DrivePage() {
         bearing: frame.state.correctionBearing ?? null,
       };
       visualPosRef.current = frame.state.vehiclePos;
+      puckRouteSnappedRef.current = frame.routeSnapped;
       visualHeadingRef.current = frame.state.visualHeading;
       visualCameraHeadingRef.current.current = frame.state.cameraHeading;
       visualCameraHeadingRef.current.lastTs =
@@ -2471,7 +2951,15 @@ export default function DrivePage() {
         // interpretaría como gesto del usuario.
         markInternalZoom();
       }
-      setDriverMarkerPosition(driverMarkerRef.current, frame.state.vehiclePos);
+      // Fase 6-A2 (solo staging): con el A/B activo el puck se dibuja en el
+      // GPS CRUDO. La cámara y la guía siguen usando la posición visual.
+      const rawTargetForPuck = followTargetRef.current;
+      setDriverMarkerPosition(
+        driverMarkerRef.current,
+        rawPuckDebugRef.current && rawTargetForPuck != null
+          ? rawTargetForPuck
+          : frame.state.vehiclePos
+      );
       if (frame.headingChanged && frame.state.visualHeading != null) {
         // Flecha relativa al rumbo de la CÁMARA (que ahora sigue el rumbo
         // real de navegación): la desviación puck↔ruta desaparece.
@@ -2899,11 +3387,46 @@ export default function DrivePage() {
       setIsRecalculating(true);
       // force=true: ruta NUEVA aunque el origen siga cerca del anterior.
       getRoadRoute(currentLocation, navTarget, true).then((route) => {
-        if (route) setRoadRoute(route);
+        if (route) {
+          setRoadRoute(route);
+          setRecalcDeferred(false);
+        } else if (networkDown || browserOnline() === false) {
+          // Fase 9 (punto 3): el fallo es de RED, no del proveedor. No se
+          // borra la línea vieja y se avisa de que se recalculará al volver.
+          setRecalcDeferred(true);
+        }
         setIsRecalculating(false);
       });
     }
-  }, [currentLocation, roadRoute, navTarget, mapsLoaded, driverHasLocation, sim.active]);
+  }, [
+    currentLocation,
+    roadRoute,
+    navTarget,
+    mapsLoaded,
+    driverHasLocation,
+    sim.active,
+    networkDown,
+  ]);
+
+  // ── Fase 9 (punto 3): al volver la red se reintenta lo pendiente ──
+  // El sondeo se reintenta en el hook (evento `online`); aquí se fuerza la
+  // ruta, porque la caché de fallos de `getRoadRoute` (60 s) podría dejar la
+  // geometría vieja aunque la red ya esté de vuelta. Solo en la transición
+  // offline → online.
+  useEffect(() => {
+    const wasDown = wasNetworkDownRef.current;
+    wasNetworkDownRef.current = networkDown;
+    if (!wasDown || networkDown) return;
+    if (!navTarget || !roadRoute?.path || sim.active) {
+      setRecalcDeferred(false);
+      return;
+    }
+    getRoadRoute(currentLocation, navTarget, true).then((route) => {
+      if (!shouldApplyRouteRefresh(route)) return;
+      setRoadRoute(route);
+      setRecalcDeferred(false);
+    });
+  }, [networkDown, navTarget, roadRoute, currentLocation, sim.active]);
 
   // ── Encuadre inicial AL ASIGNARSE un viaje ──
   // BUG corregido: antes se hacía un fitBounds de toda la ruta (vista
@@ -3426,20 +3949,24 @@ export default function DrivePage() {
     const arriving = arrivingActive;
     // Distancia RESTANTE calculada desde currentLocation sobre la geometría
     // real; la zona superior ya no muestra etapa ni tiempo de etapa.
+    // Fase 9 (punto 5): la tarjeta usa la guía conservada del tramo cuando el
+    // GPS está degradado; nunca vuelve a «Dirígete…» con ruta viva.
     const progress =
-      hasLegMetrics && guidance ? guidance.fractionCompleted : null;
+      hasLegMetrics && navGuidance ? navGuidance.fractionCompleted : null;
     const address =
       navPhase === "to_delivery" || navPhase === "at_delivery" || navPhase === "done"
         ? deliveryLabel
         : pickupLabel;
     const arrivalManeuver: string | null = arriving ? "arrive" : null;
-    const maneuver = arrivalManeuver ?? guidance?.maneuver ?? null;
+    const maneuver = arrivalManeuver ?? navGuidance?.maneuver ?? null;
     // Chip "en X m" solo para maniobras reales (giro/glorieta/llegada), no
     // para tramos rectos ni instrucciones genéricas.
     const isTurnLike =
       maneuver != null &&
       !["straight", "depart", "unknown", "arrive"].includes(maneuver);
-    const distToManeuver = guidance?.distanceToManeuver ?? null;
+    const distToManeuver = gpsDistanceStale
+      ? null
+      : navGuidance?.distanceToManeuver ?? null;
     const maneuverDistance =
       isTurnLike &&
       distToManeuver != null &&
@@ -3451,7 +3978,7 @@ export default function DrivePage() {
     // Zapata") cuando existe. La dirección completa del destino vive SOLO en
     // el sheet (fila colapsada / detalles): ningún dato se repite en pantalla.
     const maneuverStreet =
-      !arriving && isTurnLike && guidance?.street ? guidance.street : null;
+      !arriving && isTurnLike && navGuidance?.street ? navGuidance.street : null;
     const sub = maneuverStreet;
 
     // Fase 4 — variante visual del panel: acción en el punto, llegada
@@ -3465,8 +3992,8 @@ export default function DrivePage() {
           : "maneuver";
     // Instrucción IMPERATIVA corta (la vialidad vive en `sub`); la instrucción
     // completa sigue disponible en el sheet expandido.
-    const shortMain = guidance?.instruction
-      ? shortInstructionInSpanish(guidance.instruction, guidance.maneuver)
+    const shortMain = navGuidance?.instruction
+      ? shortInstructionInSpanish(navGuidance.instruction, navGuidance.maneuver)
       : null;
     // Distancia glanceable removida: ahora el panel la calcula directo de
     // guidance (ver prop glanceDistance del DriveTripSheet).
@@ -3479,16 +4006,13 @@ export default function DrivePage() {
         return {
           main: arriving
             ? pickupLabel
-            : shortMain ?? guidance?.instruction ?? "Dirígete a la recolección",
+            : shortMain ?? navGuidance?.instruction ?? "Dirígete a la recolección",
           sub,
           progress,
           maneuver,
           maneuverDistance,
           recalculating: isRecalculating,
-          // "Calculando ruta…" también con GPS real, pero SOLO mientras falte
-          // la geometría: sin ella no hay instrucción y el texto por defecto
-          // ocultaba que la ruta seguía en camino. Con ruta y sin fix preciso
-          // se mantiene la instrucción (guidance vuelve null por el fix).
+          // Mostrar espera solo cuando falta ruta/geometría de guía.
           waiting: !guidance && !roadRoute,
           variant,
         };
@@ -3507,7 +4031,7 @@ export default function DrivePage() {
         return {
           main: arriving
             ? deliveryLabel
-            : shortMain ?? guidance?.instruction ?? "Dirígete a la entrega",
+            : shortMain ?? navGuidance?.instruction ?? "Dirígete a la entrega",
           sub,
           progress,
           maneuver,
@@ -3541,7 +4065,15 @@ export default function DrivePage() {
       default:
         return null;
     }
-  }, [navPhase, activeOrder, guidance, sim.active, isRecalculating, arrivingActive]);
+  }, [
+    navPhase,
+    activeOrder,
+    navGuidance,
+    sim.active,
+    isRecalculating,
+    arrivingActive,
+    gpsDistanceStale,
+  ]);
 
   // Fase 3-D: lo que la tarjeta RENDERIZA (texto + «en X m»), no lo que
   // calcula guidance. En T4 veía «en 360 m» con el giro a ~60 m: sin esta
@@ -3620,6 +4152,10 @@ export default function DrivePage() {
           setStageActionError(data?.error ?? "No se pudo completar la acción.");
         }
         await refetch();
+      } catch {
+        // Fase 9: sin red el POST rechaza. Antes esta promesa quedaba sin
+        // capturar (unhandled rejection) y la acción no daba feedback.
+        setStageActionError("Sin conexión: la acción no se envió.");
       } finally {
         setActionLoading(null);
       }
@@ -3745,12 +4281,8 @@ export default function DrivePage() {
   const handleStageAction = useCallback(async (): Promise<boolean> => {
     if (!activeOrder || !orderAction) return false;
     // ── SIMULADOR: el viaje es suyo ───────────────────────────────
-    // Con la simulación activa la confirmación avanza la ETAPA SIMULADA, no
-    // el pedido: al llegar a un punto el viaje se queda detenido y este
-    // deslizaje es lo que lo continúa (antes se intentaba ejecutar la acción
-    // real, que en un pedido de restaurante no existe —"navigate_pickup"— y
-    // el deslizador volvía a su sitio sin ningún efecto). Las acciones reales
-    // las ejecuta el efecto de commit ("Completar pedido real").
+    // Con la simulación activa la confirmación avanza la etapa simulada. Las
+    // acciones reales las ejecuta el efecto de commit ("Completar pedido real").
     if (sim.active) {
       const simStage = sim.stage;
       if (simStage === "at_pickup") {
@@ -3769,22 +4301,27 @@ export default function DrivePage() {
       setStageActionError("Activa la simulación en un punto del viaje.");
       return false;
     }
-    // La acción del pedido es de NAVEGACIÓN ("ve a la recolección/entrega").
-    // En el punto, confirmar significa la transición equivalente: recogí /
-    // entregué. Para mandados la acción ya viene siendo picked_up/delivered;
-    // para restaurantes la etapa es navegación pura y aquí se traduce (antes
-    // el deslizador salía sin hacer nada y el viaje se quedaba en bucle en la
-    // tienda).
-    const stageAction =
-      orderAction.action === "navigate_pickup"
-        ? "picked_up"
-        : orderAction.action === "navigate_delivery"
-          ? "delivered"
-          : orderAction.action;
-    if (stageAction !== "picked_up" && stageAction !== "delivered") {
-      setStageActionError("Este paso no se confirma desde la app.");
+    // La etapa visible por GPS es la fuente de verdad, no el siguiente sondeo.
+    const stageAction = stageActionFor(navPhase, orderAction?.action, activeOrder.serviceKind);
+    if (!stageAction) {
+      const gap = stageActionGapMessage(navPhase, activeOrder.serviceKind);
+      recordSwipeTrace({
+        type: "stage-action-gap",
+        stage: navPhase,
+        serviceKind: activeOrder.serviceKind ?? null,
+        reason: "attempted",
+        result: gap ? "message" : "silent",
+      });
+      if (gap) setStageActionError(gap);
       return false;
     }
+    recordSwipeTrace({
+      type: "stage-action",
+      stage: navPhase,
+      serviceKind: activeOrder.serviceKind ?? null,
+      reason: "request",
+      result: stageAction,
+    });
 
     setActionLoading(activeOrder.orderNumber);
     setStageActionError(null);
@@ -3798,28 +4335,55 @@ export default function DrivePage() {
         !result.ok &&
         result.error?.includes("Acción no válida en estado")
       ) {
+        // `pickup_arrival` es exclusivo de MANDADOS: en un restaurante la
+        // llegada a la recolección no tiene acción de servidor, así que no hay
+        // nada que reparar (el refetch corrige la etapa). En la entrega sí se
+        // marca la llegada en segundo plano y se reintenta UNA vez.
         const arriveAction =
-          stageAction === "picked_up" ? "pickup_arrival" : "destination_arrival";
-        const arrival = await postDriverAction(arriveAction, activeOrder.orderNumber);
-        if (arrival.ok) {
-          result = await postDriverAction(stageAction, activeOrder.orderNumber);
+          stageAction === "picked_up"
+            ? activeOrder.serviceKind === "mandado"
+              ? "pickup_arrival"
+              : null
+            : "destination_arrival";
+        if (arriveAction) {
+          const arrival = await postDriverAction(arriveAction, activeOrder.orderNumber);
+          if (arrival.ok) {
+            result = await postDriverAction(stageAction, activeOrder.orderNumber);
+          }
         }
       }
       if (!result.ok) {
+        recordSwipeTrace({
+          type: "stage-action",
+          stage: navPhase,
+          serviceKind: activeOrder.serviceKind ?? null,
+          reason: "failed",
+          result: result.error ?? null,
+        });
         setStageActionError(result.error ?? "No se pudo completar la acción.");
         return false;
+      }
+      if (stageAction === "picked_up") {
+        pickupConfirmedAtRef.current = Date.now();
       }
       if (stageAction === "delivered") {
         // Snapshot ANTES del refetch: con la entrega confirmada la orden
         // deja de aparecer en /api/driver/state.
         setLastDelivered({ order: activeOrder, at: Date.now() });
       }
+      recordSwipeTrace({
+        type: "stage-action",
+        stage: navPhase,
+        serviceKind: activeOrder.serviceKind ?? null,
+        reason: "ok",
+        result: stageAction,
+      });
       await refetch();
       return true;
     } finally {
       setActionLoading(null);
     }
-  }, [activeOrder, orderAction, postDriverAction, refetch, sim.active, sim.stage, simCommitOrders]);
+  }, [activeOrder, orderAction, navPhase, postDriverAction, refetch, sim.active, sim.stage, simCommitOrders]);
 
   /**
    * Entrega con NIP (Entrega segura): valida server-side con el mismo gate
@@ -4368,6 +4932,37 @@ export default function DrivePage() {
               {deviceOrientation.state.permission}
             </span>
           </div>
+          {deviceOrientation.state.available === "permission_required" && (
+            <div className="mt-1 flex items-center gap-2">
+              <button
+                type="button"
+                disabled={deviceOrientation.state.permission === "denied"}
+                onClick={() => {
+                  void deviceOrientation.enable();
+                }}
+                className="rounded bg-white/15 px-2 py-0.5 text-[10px] font-semibold text-white disabled:opacity-40"
+              >
+                Activar brújula
+              </button>
+              <span
+                className={`text-[10px] font-semibold ${
+                  deviceOrientation.state.permission === "denied"
+                    ? "text-red-300"
+                    : "text-white/60"
+                }`}
+              >
+                {deviceOrientation.state.permission === "denied"
+                  ? "Denegada: actívala en Ajustes de Safari"
+                  : "Sin permiso (pendiente)"}
+              </span>
+            </div>
+          )}
+          {deviceOrientation.state.available === "available" &&
+            deviceOrientation.state.permission === "granted" && (
+              <div className="mt-1 text-[10px] font-semibold text-emerald-300">
+                Brújula concedida
+              </div>
+            )}
           <div className="mt-0.5 flex items-center gap-2">
             {/* Fase 3.1-E: qué build se está probando (también va en la traza). */}
             <span className="text-white/60">Build:</span>
@@ -4403,6 +4998,22 @@ export default function DrivePage() {
                 {ms} ms
               </button>
             ))}
+          </div>
+          <div className="mt-1.5 flex items-center gap-2">
+            {/* Fase 6-A2: A/B del desfase — puck en GPS crudo vs visual. */}
+            <span className="text-white/60">Puck:</span>
+            <button
+              type="button"
+              aria-pressed={rawPuckDebug}
+              className={
+                rawPuckDebug
+                  ? "rounded bg-amber-300 px-2 py-0.5 text-[10px] font-semibold text-black"
+                  : "rounded bg-white/15 px-2 py-0.5 text-[10px] font-semibold text-white"
+              }
+              onClick={() => setRawPuckDebug((v) => !v)}
+            >
+              {rawPuckDebug ? "GPS crudo" : "visual"}
+            </button>
           </div>
           <div className="mt-1.5 flex items-center gap-2">
             <span className="text-white/60">Traza:</span>
@@ -4459,6 +5070,26 @@ export default function DrivePage() {
             if (tripSheetExpanded) setTripSheetCollapseToken((n) => n + 1);
           }}
         />
+        ) : styleOffline ? (
+          // Fase 9 (punto 4): sin estilo y sin red no se pinta un spinner
+          // infinito. Se dice qué pasa y se reintenta solo (temporizador +
+          // evento `online`), sin bloquear el flujo del repartidor.
+          <div className="flex h-full flex-col items-center justify-center gap-2 bg-[#0d1526] px-8 text-center">
+            <WifiOff className="h-6 w-6 text-amber-300/80" />
+            <p className="text-sm font-semibold text-white/85">
+              Sin conexión, reintentando
+            </p>
+            <p className="text-xs text-white/45">
+              El mapa se cargará al volver la señal.
+            </p>
+            <button
+              type="button"
+              onClick={() => setStyleAttempt((n) => n + 1)}
+              className="mt-1 rounded-full bg-white/10 px-3 py-1.5 text-[11px] font-semibold text-white/80 ring-1 ring-white/15"
+            >
+              Reintentar ahora
+            </button>
+          </div>
         ) : (
           <div className="flex h-full items-center justify-center bg-[#0d1526]">
             <Loader2 className="h-6 w-6 animate-spin text-white/40" />
@@ -4488,6 +5119,28 @@ export default function DrivePage() {
             waitingForRoute={navContent.waiting}
             variant={navContent.variant}
           />
+          {/* Fase 9 (puntos 3 y 5): indicadores discretos, NO bloqueantes y
+              FUERA del flujo del contenedor. `readDriveVisibleBand` mide el
+              rect de #drive-top-overlay: si estos avisos añadieran altura,
+              el anclaje del puck (70–75 %) se movería al aparecer la señal
+              —un salto de cámara justo cuando se cae la red—. Absolutos =
+              el rect del contenedor no cambia. */}
+          {(networkDown || gpsWeak) && (
+            <div className="pointer-events-none absolute right-0 top-[calc(100%+0.5rem)] flex flex-col items-end gap-1">
+              {networkDown && (
+                <span className="flex items-center gap-1.5 rounded-full bg-gray-950/85 px-2.5 py-1 text-[11px] font-semibold text-amber-300 ring-1 ring-white/10 backdrop-blur-md">
+                  <WifiOff className="h-3 w-3 shrink-0" />
+                  {routeRecalcNotice({ networkDown, recalcDeferred }) ?? OFFLINE_LABEL}
+                </span>
+              )}
+              {gpsWeak && (
+                <span className="flex items-center gap-1.5 rounded-full bg-gray-950/85 px-2.5 py-1 text-[11px] font-semibold text-white/55 ring-1 ring-white/10 backdrop-blur-md">
+                  <Satellite className="h-3 w-3 shrink-0" />
+                  GPS débil
+                </span>
+              )}
+            </div>
+          )}
         </div>
       )}
 

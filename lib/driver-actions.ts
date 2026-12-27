@@ -22,6 +22,10 @@ import {
 } from "@/lib/order-cancellation";
 import { mandadoDriverState, type MandadoDriverState } from "@/lib/mandado-driver-flow";
 import {
+  decideRestaurantPickup,
+  restaurantDestinationArrivalError,
+} from "@/lib/drive/restaurant-pickup";
+import {
   releaseOrdersForDriver,
   redispatchOrders,
   dispatchWaitingOrdersForDriver,
@@ -81,6 +85,7 @@ const ORDER_BY_NUMBER_QUERY = `*[_type == "order" && orderNumber == $orderNumber
   mandadoPickupAtDoor,
   mandadoEnRuta,
   driverPickupCompletedAt,
+  restaurantPickedUpAt,
   mandadoEntregaSegura,
   deliveryPinHash,
   deliveryPinCiphertext,
@@ -140,6 +145,7 @@ const ASSIGNED_ORDERS_QUERY = `*[_type == "order" && repartidorAsignado._ref == 
   mandadoPickupAtDoor,
   mandadoEnRuta,
   driverPickupCompletedAt,
+  restaurantPickedUpAt,
   mandadoEntregaSegura,
   deliveryVerificationMethod,
   deliveryVerificationStatus,
@@ -270,12 +276,9 @@ export type OrderDoc = {
   lastOfferStatus?: string;
   mandadoPickupAtDoor?: boolean;
   mandadoEnRuta?: boolean;
-  /**
-   * Restaurantes: sello del repartidor al confirmar que recogió el pedido en
-   * la tienda (el despacho NO tiene estado de recolección: accepted → at_door).
-   * Es la única fuente para saber que el tramo pendiente es la entrega.
-   */
+  /** Sello actual y legado de confirmación de recolección en restaurantes. */
   driverPickupCompletedAt?: string;
+  restaurantPickedUpAt?: string;
   mandadoEntregaSegura?: boolean;
   deliveryPinHash?: string;
   deliveryPinCiphertext?: string;
@@ -1254,11 +1257,10 @@ export async function markPickupArrival(
  * repartidor (`driverPickupCompletedAt`).
  *
  * Restaurantes: el despacho NO tiene estado de recolección (accepted →
- * at_door), así que se guarda un sello propio con evento "picked_up". Sin él
- * el pedido seguía mandando al repartidor a la tienda para siempre y no había
- * forma de pasar al tramo de entrega. Deliberadamente NO se toca orderStatus
- * ni dispatchStatus: el estado que ve el cliente no cambia (el pedido sigue
- * en camino) y la disponibilidad del repartidor no se altera.
+ * at_door), así que se guardan ambos sellos compatibles con evento "picked_up".
+ * Sin ellos el pedido seguía mandando al repartidor a la tienda para siempre.
+ * Deliberadamente NO se toca orderStatus ni dispatchStatus: el estado que ve
+ * el cliente no cambia y la disponibilidad del repartidor no se altera.
  *
  * Side effects: Baserow sync, event "en_route" (mandado) / "picked_up"
  * (restaurante).
@@ -1271,17 +1273,19 @@ export async function markMandadoEnRoute(
   if (!order) return { ok: false, error: "El pedido no existe." };
 
   if (String(order.serviceKind ?? "") !== "mandado") {
-    // Idempotente: repetir la confirmación no reescribe el sello.
-    if (order.driverPickupCompletedAt) {
+    // Idempotente: repetir la confirmación no reescribe ninguno de los sellos.
+    if (order.driverPickupCompletedAt || order.restaurantPickedUpAt) {
       return { ok: true, newState: "en_route", dispatchStatus: order.dispatchStatus ?? "" };
     }
+    const now = new Date().toISOString();
     return transitionOrder(
       orderNumber,
       driverId,
       (p) =>
         p.set({
-          driverPickupCompletedAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
+          driverPickupCompletedAt: now,
+          restaurantPickedUpAt: now,
+          updatedAt: now,
         }),
       "picked_up"
     );
@@ -1302,6 +1306,63 @@ export async function markMandadoEnRoute(
 }
 
 /**
+ * Recogí el pedido en un RESTAURANTE → sella `restaurantPickedUpAt`.
+ *
+ * No existe (ni se crea) un `dispatchStatus: "picked_up"`: `dispatchStatus`
+ * sigue `accepted` hasta `at_door` (puerta del CLIENTE) y la app deriva la
+ * etapa de ambos sellos compatibles. Tampoco se toca `orderStatus` (en click
+ * & collect `picked_up` significa que el cliente recogió).
+ *
+ * Idempotente: un segundo envío devuelve ok SIN evento, sin Baserow y sin
+ * mensajes. La persistencia pasa por transitionOrder (propiedad + CAS con
+ * ifRevisionId + evento) igual que el resto de transiciones del repartidor.
+ */
+export async function markRestaurantPickedUp(
+  orderNumber: string,
+  driverId: string
+): Promise<TransitionResult> {
+  const order = await fetchOrderByNumber(orderNumber);
+  const decision = decideRestaurantPickup(order, driverId);
+  if (!decision.apply) return { ok: false, error: decision.error };
+  if (decision.alreadyPickedUp) {
+    return {
+      ok: true,
+      newState: "picked_up",
+      dispatchStatus: order?.dispatchStatus ?? "",
+    };
+  }
+
+  const now = new Date().toISOString();
+  return transitionOrder(
+    orderNumber,
+    driverId,
+    (p) =>
+      p.set({
+        restaurantPickedUpAt: now,
+        driverPickupCompletedAt: now,
+        updatedAt: now,
+      }),
+    "picked_up"
+  );
+}
+
+/**
+ * `picked_up` del endpoint del repartidor, ramificado por `serviceKind`:
+ *  - mandado   → markMandadoEnRoute (Ya recogí → `mandadoEnRuta`), SIN cambios.
+ *  - restaurante → markRestaurantPickedUp (`restaurantPickedUpAt`).
+ */
+export async function markPickedUp(
+  orderNumber: string,
+  driverId: string
+): Promise<TransitionResult> {
+  const order = await fetchOrderByNumber(orderNumber);
+  if (!order) return { ok: false, error: "El pedido no existe." };
+  return String(order.serviceKind ?? "") === "mandado"
+    ? markMandadoEnRoute(orderNumber, driverId)
+    : markRestaurantPickedUp(orderNumber, driverId);
+}
+
+/**
  * EN PUERTA en destino (mandado en_route / restaurantes) → dispatchStatus="at_door"
  * Side effects: Baserow sync, event "at_door"
  *
@@ -1312,10 +1373,20 @@ export async function markMandadoEnRoute(
  */
 export async function markAtDoor(
   orderNumber: string,
-  driverId: string
+  driverId: string,
+  opts: { requireRestaurantPickup?: boolean } = {}
 ): Promise<TransitionResult> {
   const order = await fetchOrderByNumber(orderNumber);
   if (!order) return { ok: false, error: "El pedido no existe." };
+
+  // Camino de la APP (Drive): en un restaurante a domicilio la llegada al
+  // CLIENTE exige recolección confirmada. El webhook de WhatsApp llama a
+  // markAtDoor sin esta opción: ese camino NO cambia.
+  const pickupGate = restaurantDestinationArrivalError(
+    order,
+    opts.requireRestaurantPickup === true
+  );
+  if (pickupGate) return { ok: false, error: pickupGate };
 
   const isMandado = String(order.serviceKind ?? "") === "mandado";
   if (isMandado) {

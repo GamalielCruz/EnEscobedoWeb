@@ -18,6 +18,7 @@ export async function GET() {
     isClickCollect: Boolean(order.isClickCollect),
     pickedUp: Boolean(
       order.driverPickupCompletedAt ||
+        order.restaurantPickedUpAt ||
         order.pickedUpAt ||
         (order.serviceKind === "mandado" && order.mandadoEnRuta === true)
     ),

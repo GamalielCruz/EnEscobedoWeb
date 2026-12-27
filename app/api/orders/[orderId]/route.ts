@@ -45,6 +45,7 @@ const TRACKING_QUERY = `*[_type == "order" && !(_id in path('drafts.**')) && (_i
   mandadoPickupAtDoor,
   mandadoEnRuta,
   driverPickupCompletedAt,
+  restaurantPickedUpAt,
   preparationStatus,
   readyAt,
   pickedUpAt,
@@ -101,6 +102,7 @@ type TrackingDoc = {
   mandadoPickupAtDoor?: boolean;
   mandadoEnRuta?: boolean;
   driverPickupCompletedAt?: string | null;
+  restaurantPickedUpAt?: string | null;
   preparationStatus?: string;
   readyAt?: string;
   pickedUpAt?: string;
@@ -333,6 +335,7 @@ export async function GET(
     mandadoPickupAtDoor: order.mandadoPickupAtDoor,
     mandadoEnRuta: order.mandadoEnRuta,
     driverPickupCompletedAt: order.driverPickupCompletedAt,
+    restaurantPickedUpAt: order.restaurantPickedUpAt,
   });
 
   const payload = buildPayload(order, phase, false);
@@ -374,6 +377,7 @@ export async function DELETE(
     mandadoPickupAtDoor: order.mandadoPickupAtDoor,
     mandadoEnRuta: order.mandadoEnRuta,
     driverPickupCompletedAt: order.driverPickupCompletedAt,
+    restaurantPickedUpAt: order.restaurantPickedUpAt,
   });
 
   const reason = String((await request.json().catch(() => ({})))?.reason ?? "customer_cancelled").slice(0, 200);

@@ -28,6 +28,82 @@ import type { RouteStep } from "@/lib/dispatch/routing";
 
 export const DEPART_ADVANCE_METERS = 40;
 
+/**
+ * Gracia de GPS débil (Fase 9, punto 5).
+ *
+ * Evidencia usada para el valor: el gate de fixes acepta uno bueno cada
+ * ~1 s y descarta los de accuracy >20 m (`GOOD_FIX_ACCURACY_M`), la edad
+ * máxima de un fix es 5 s (`MAX_FIX_AGE_MS`) y la estima entre fixes deja de
+ * avanzar a los 2,4 s (`DEAD_RECKON_MAX_FIX_AGE_MS` + `STOP_FADE`).
+ *
+ * 8 s cubre 2–3 fixes perdidos (un túnel corto, un cambio de celda) sin
+ * avisar, y sigue por debajo de los 10 s del escape de «sin fix bueno»
+ * (`NO_GOOD_FIX_ESCAPE_MS`): antes de que el gate cambie de política, la
+ * tarjeta ya avisa de que el GPS está degradado. Con este umbral la guía
+ * NUNCA cae a «Dirígete…» mientras la ruta siga viva: se conserva la última
+ * instrucción y solo se añade la marca «GPS débil».
+ */
+export const GPS_WEAK_GRACE_MS = 8_000;
+
+/**
+ * ¿Marcar «GPS débil»? Solo con una ruta viva y después de que la navegación
+ * ya tuviera una posición buena: al arrancar (sin primer fix) no es un
+ * problema de señal, es el estado normal de «Comienza tu viaje».
+ */
+export function isGpsWeak(input: {
+  routeAlive: boolean;
+  navigationReady: boolean;
+  msSinceGoodFix: number | null;
+  graceMs?: number;
+}): boolean {
+  if (!input.routeAlive || !input.navigationReady) return false;
+  if (input.msSinceGoodFix == null) return false;
+  return input.msSinceGoodFix > (input.graceMs ?? GPS_WEAK_GRACE_MS);
+}
+
+/**
+ * ¿La tarjeta debe conservar la última guía en lugar de volver al texto
+ * genérico? Sí mientras haya ruta viva y el cálculo actual no produzca guía
+ * (GPS degradado, arranque sin fix bueno, geometría degenerada).
+ */
+export function shouldHoldLastGuidance(input: {
+  routeAlive: boolean;
+  hasFreshGuidance: boolean;
+}): boolean {
+  return input.routeAlive && !input.hasFreshGuidance;
+}
+
+/**
+ * Distancia congelada (Fase 10, punto 3).
+ *
+ * La gracia de `GPS_WEAK_GRACE_MS` (8 s) solo AVISA. A partir de aquí la
+ * posición visual lleva segundos sin corregirse (`visualPosRef` se congela
+ * cuando la estima deja de avanzar), así que la distancia «en X m» de la
+ * tarjeta es un valor viejo presentado como actual. Pasados 30 s se oculta
+ * la distancia y la tarjeta queda con el texto de la maniobra + «GPS débil».
+ *
+ * Por qué 30 s: la telemetría de `follow-frame.ts` deja de avanzar la estima
+ * a los ~2,4 s sin fix y el gate cambia de política a los 10 s
+ * (`NO_GOOD_FIX_ESCAPE_MS`); 30 s es ~3 políticas de espera completas, muy
+ * por encima de cualquier hueco normal (túnel corto, cambio de celda) y ya
+ * sin margen para que la cifra signifique algo. NO cambia el criterio de 8 s
+ * del aviso: son dos umbrales con propósitos distintos.
+ */
+export const GPS_STALE_DISTANCE_MS = 30_000;
+
+/** ¿Ocultar la distancia «en X m» de la tarjeta? Solo con ruta viva, con
+ * navegación ya iniciada y tras `GPS_STALE_DISTANCE_MS` sin fix bueno. */
+export function shouldHideManeuverDistance(input: {
+  routeAlive: boolean;
+  navigationReady: boolean;
+  msSinceGoodFix: number | null;
+  staleAfterMs?: number;
+}): boolean {
+  if (!input.routeAlive || !input.navigationReady) return false;
+  if (input.msSinceGoodFix == null) return false;
+  return input.msSinceGoodFix > (input.staleAfterMs ?? GPS_STALE_DISTANCE_MS);
+}
+
 export type GuidanceState = {
   /** Clave de ruta (identidad del array de steps); al cambiar, se reinicia. */
   routeKey: unknown;
