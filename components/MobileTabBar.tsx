@@ -216,7 +216,14 @@ export function MobileTabBar() {
     );
   }
 
-  return <MobileTabBarView tabs={tabs} compact={isCompact} transparent />;
+  return (
+    <MobileTabBarView
+      tabs={tabs}
+      compact={isCompact}
+      transparent
+      className="mobile-tabbar-safe-bottom mobile-tabbar-safari-offset fixed inset-x-0 bottom-0 z-50 bg-transparent px-4 lg:hidden"
+    />
+  );
 }
 
 export default MobileTabBar;
