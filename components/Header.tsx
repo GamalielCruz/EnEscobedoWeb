@@ -63,13 +63,15 @@ export function Header() {
   }, [isLoaded, user?.id]);
 
   useEffect(() => {
+    // En la tienda el encabezado queda fijo: la portada, la franja y la
+    // barra de filtros se contraen debajo de él como un solo bloque. Se
+    // revisa una vez por ruta, no en cada evento de scroll.
+    const isStorePage = Boolean(document.querySelector("[data-store-hero-panel]"));
     const handleScroll = () => {
       const currentScrollY = window.scrollY;
       const previousScrollY = lastScrollYRef.current;
 
-      // En la tienda el encabezado queda fijo: la portada, la franja y la
-      // barra de filtros se contraen debajo de él como un solo bloque.
-      if (document.querySelector("[data-store-hero-panel]")) {
+      if (isStorePage) {
         setIsVisible(true);
         lastScrollYRef.current = currentScrollY;
         return;
@@ -89,7 +91,7 @@ export function Header() {
     return () => {
       window.removeEventListener("scroll", handleScroll);
     };
-  }, []);
+  }, [pathname]);
 
   // Al cambiar de ruta la nueva página debe empezar con el header visible.
   useEffect(() => {

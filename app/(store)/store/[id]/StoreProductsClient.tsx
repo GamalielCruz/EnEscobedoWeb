@@ -106,7 +106,6 @@ export function StoreProductsClient({
   const extraBottomRef = useRef(0);
   const filterBarRef = useRef<HTMLDivElement>(null);
   const heroPanelRef = useRef<HTMLDivElement>(null);
-  const contentRef = useRef<HTMLDivElement>(null);
   // Momento hasta el que el espía de scroll no debe reaccionar (mientras dura
   // el desplazamiento animado a una sección elegida con el filtro).
   const spyPausedUntil = useRef(0);
@@ -241,22 +240,29 @@ export function StoreProductsClient({
   }, [enableCatalogFallback, sectionKey]);
 
   // Portada, franja y barra de categorías forman un solo bloque sticky. El
-  // bloque se contrae desde su altura completa hasta la altura de la barra;
-  // la barra siempre queda pegada a su borde inferior y la portada termina
-  // detrás de ella. Todo depende del scroll, sin animaciones por tiempo.
+  // bloque se contrae visualmente desde su altura completa hasta la altura de
+  // la barra; la barra siempre queda pegada a su borde inferior y la portada
+  // termina detrás de ella. El alto de la página no cambia: solo se animan
+  // posición, recorte y opacidad para no recalcular el diseño en cada cuadro.
   useEffect(() => {
     const panel = heroPanelRef.current;
     const bar = filterBarRef.current;
-    const content = contentRef.current;
-    if (!panel || !bar || !content) return;
+    if (!panel || !bar) return;
     let frame = 0;
     let needsMeasure = true;
+    let measured = false;
+    let lastT = -1;
+    let lastStuck = false;
     let cover: HTMLElement | null = null;
     let info: HTMLElement | null = null;
     let coverContent: HTMLElement | null = null;
     let coverNatural = 0;
     let infoNatural = 0;
     let barHeight = 48;
+
+    panel.style.pointerEvents = "none";
+    bar.style.pointerEvents = "auto";
+    bar.style.willChange = "transform";
 
     const measure = () => {
       cover = panel.querySelector<HTMLElement>("[data-store-cover]");
@@ -265,80 +271,99 @@ export function StoreProductsClient({
         "[data-store-cover-content]"
       );
       if (!cover) return false;
-      // Limpia los tamaños en línea para leer la altura natural.
-      panel.style.height = "";
-      panel.style.paddingBottom = "";
-      cover.style.height = "";
-      if (info) {
-        info.style.height = "";
-        info.style.overflow = "";
-        info.style.opacity = "";
-        info.style.pointerEvents = "";
-      }
-      content.style.marginTop = "";
       barHeight = bar.offsetHeight || 48;
+      panel.style.paddingBottom = barHeight === 48 ? "" : `${barHeight}px`;
       coverNatural = cover.offsetHeight;
       infoNatural = info?.offsetHeight ?? 0;
+      cover.style.willChange = "clip-path";
+      cover.style.pointerEvents = "none";
+      if (coverContent) coverContent.style.willChange = "transform, opacity";
+      if (info) info.style.willChange = "transform, clip-path, opacity";
+      lastT = -1;
       return coverNatural > 0;
     };
 
-    const check = () => {
-      frame = 0;
-      if (needsMeasure) {
-        if (!measure()) return;
-        needsMeasure = false;
-      }
+    const apply = (t: number) => {
       if (!cover) return;
-
-      const headerHeight =
-        document.querySelector<HTMLElement>("main > header")?.offsetHeight ?? 0;
-      const travel = Math.max(coverNatural + infoNatural, 1);
-      const panelNatural = coverNatural + infoNatural + barHeight;
-
-      // En tiendas cortas hace falta scroll suficiente para completar la
-      // contracción aunque se acabe la lista de productos.
-      const baseMaxScroll =
-        document.documentElement.scrollHeight -
-        window.innerHeight -
-        extraBottomRef.current;
-      const shortfall = Math.max(Math.round(travel - baseMaxScroll), 0);
-      if (shortfall !== extraBottomRef.current) {
-        extraBottomRef.current = shortfall;
-        setExtraBottom(shortfall);
-      }
-
-      const t = Math.min(Math.max(window.scrollY / travel, 0), 1);
-      const panelHeight = panelNatural - travel * t;
+      const travel = coverNatural + infoNatural;
       const coverHeight = coverNatural + (barHeight - coverNatural) * t;
-      const spaceForInfo = Math.max(travel * (1 - t) - coverHeight, 0);
+      const coverCut = Math.max(coverNatural - coverHeight, 0);
+      const infoAvailable = Math.max(travel * (1 - t) - coverHeight, 0);
+      const infoCut = Math.max(infoNatural - infoAvailable, 0);
 
-      panel.style.height = `${panelHeight}px`;
-      panel.style.paddingBottom = `${barHeight}px`;
-      cover.style.height = `${coverHeight}px`;
-      content.style.marginTop = `${travel * t}px`;
-      if (info) {
-        info.style.height = `${spaceForInfo}px`;
-        // Arriba del todo la franja no recorta su contenido, así el menú de
-        // compartir puede abrirse por debajo del botón.
-        info.style.overflow = t === 0 ? "visible" : "hidden";
+      // La portada se recorta desde abajo y su contenido sube la mitad del
+      // recorte para seguir centrado, igual que si se redujera su altura.
+      cover.style.clipPath =
+        t === 0 ? "" : `inset(0px 0px ${coverCut.toFixed(2)}px 0px)`;
+      if (coverContent) {
+        coverContent.style.transform =
+          t === 0
+            ? ""
+            : `translate3d(0, ${(-coverCut / 2).toFixed(2)}px, 0)`;
       }
+
+      // La franja sube lo que se recortó la portada y se recorta por abajo.
+      if (info) {
+        info.style.transform =
+          t === 0 ? "" : `translate3d(0, ${(-coverCut).toFixed(2)}px, 0)`;
+        info.style.clipPath =
+          t === 0 ? "" : `inset(0px 0px ${infoCut.toFixed(2)}px 0px)`;
+      }
+
+      // La barra acompaña el borde inferior visual del bloque.
+      bar.style.transform =
+        t === 0 ? "" : `translate3d(0, ${(-travel * t).toFixed(2)}px, 0)`;
 
       // Un solo desvanecido para el contenido de la portada y la franja.
       const fade = Math.min(t / 0.4, 1);
       const visibility = 1 - fade * fade * (3 - 2 * fade);
       if (coverContent) {
         coverContent.style.opacity = `${visibility}`;
-        coverContent.style.pointerEvents = visibility > 0.5 ? "" : "none";
+        coverContent.style.pointerEvents = visibility > 0.5 ? "auto" : "none";
       }
       if (info) {
         info.style.opacity = `${visibility}`;
-        info.style.pointerEvents = visibility > 0.5 ? "" : "none";
+        info.style.pointerEvents = visibility > 0.5 ? "auto" : "none";
       }
 
-      // El botón de inicio se integra a la barra cuando la barra ya casi
-      // llega a su lugar (a la altura de la base del botón).
-      const barTop = bar.getBoundingClientRect().top;
-      setIsFilterStuck(barTop <= headerHeight + 48 + 0.5);
+      // El botón de inicio se integra a la barra cuando la barra ya está a la
+      // altura de la base del botón (48 px debajo del encabezado).
+      const threshold = travel > 0 ? 1 - 48.5 / travel : 1;
+      const stuck = t >= Math.min(Math.max(threshold, 0), 1);
+      if (stuck !== lastStuck) {
+        lastStuck = stuck;
+        setIsFilterStuck(stuck);
+      }
+    };
+
+    const check = () => {
+      frame = 0;
+      if (needsMeasure || !measured) {
+        if (!measure()) return;
+        needsMeasure = false;
+        measured = true;
+
+        const travel = Math.max(coverNatural + infoNatural, 1);
+        // En tiendas cortas hace falta scroll suficiente para completar la
+        // contracción aunque se acabe la lista de productos. Solo se mide al
+        // cargar o cambiar el contenido, no en cada cuadro de scroll.
+        const baseMaxScroll =
+          document.documentElement.scrollHeight -
+          window.innerHeight -
+          extraBottomRef.current;
+        const shortfall = Math.max(Math.round(travel - baseMaxScroll), 0);
+        if (shortfall !== extraBottomRef.current) {
+          extraBottomRef.current = shortfall;
+          setExtraBottom(shortfall);
+        }
+      }
+      if (!cover) return;
+
+      const travel = Math.max(coverNatural + infoNatural, 1);
+      const t = Math.min(Math.max(window.scrollY / travel, 0), 1);
+      if (Math.abs(t - lastT) < 0.0001) return;
+      lastT = t;
+      apply(t);
     };
 
     const schedule = () => {
@@ -353,28 +378,23 @@ export function StoreProductsClient({
     check();
     window.addEventListener("scroll", schedule, { passive: true });
     window.addEventListener("resize", remeasure);
-    const observer = new MutationObserver(schedule);
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["style"],
-    });
-    const bodyObserver = new ResizeObserver(schedule);
-    bodyObserver.observe(document.body);
     // El estado de entrega carga después del primer render y puede cambiar
-    // el alto de la franja (por ejemplo, al mostrar "Programar pedido").
-    // Observar su contenido interior permite recalcular el alto natural.
-    const infoContentObserver = new ResizeObserver(remeasure);
+    // el alto de la franja. Solo se observan los contenidos interiores para
+    // recalcular el alto natural cuando de verdad cambian.
+    const contentObserver = new ResizeObserver(remeasure);
     const infoContent = panel.querySelector<HTMLElement>(
-      "[data-store-info-content]"
+      "[data-store-info] [data-store-info-content]"
     );
-    if (infoContent) infoContentObserver.observe(infoContent);
+    if (infoContent) contentObserver.observe(infoContent);
+    const coverContentEl = panel.querySelector<HTMLElement>(
+      "[data-store-cover-content]"
+    );
+    if (coverContentEl) contentObserver.observe(coverContentEl);
     return () => {
       if (frame) cancelAnimationFrame(frame);
       window.removeEventListener("scroll", schedule);
       window.removeEventListener("resize", remeasure);
-      observer.disconnect();
-      bodyObserver.disconnect();
-      infoContentObserver.disconnect();
+      contentObserver.disconnect();
     };
   }, []);
 
@@ -585,7 +605,7 @@ export function StoreProductsClient({
         <div
           ref={filterBarRef}
           data-category-filter
-          className="absolute inset-x-0 bottom-0 z-30 flex min-h-12 items-center border-b border-gray-200/60 bg-white/45 backdrop-blur-md"
+          className="pointer-events-auto absolute inset-x-0 bottom-0 z-30 flex min-h-12 items-center border-b border-gray-200/60 bg-white/95"
         >
         <div className="flex w-full items-center">
           <div
@@ -614,7 +634,7 @@ export function StoreProductsClient({
         </div>
       </div>
 
-      <div ref={contentRef}>
+      <div>
       {enableCatalogFallback ? (
         <>
           {/* Título de sección */}
