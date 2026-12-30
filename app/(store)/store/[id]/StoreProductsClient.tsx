@@ -262,7 +262,6 @@ export function StoreProductsClient({
 
     panel.style.pointerEvents = "none";
     bar.style.pointerEvents = "auto";
-    bar.style.willChange = "transform";
 
     const measure = () => {
       cover = panel.querySelector<HTMLElement>("[data-store-cover]");
@@ -275,10 +274,7 @@ export function StoreProductsClient({
       panel.style.paddingBottom = barHeight === 48 ? "" : `${barHeight}px`;
       coverNatural = cover.offsetHeight;
       infoNatural = info?.offsetHeight ?? 0;
-      cover.style.willChange = "clip-path";
       cover.style.pointerEvents = "none";
-      if (coverContent) coverContent.style.willChange = "transform, opacity";
-      if (info) info.style.willChange = "transform, clip-path, opacity";
       lastT = -1;
       return coverNatural > 0;
     };
@@ -428,12 +424,23 @@ export function StoreProductsClient({
       setSelectedCategory((previous) => (previous === current ? previous : current));
     };
 
+    // Se calcula como máximo una vez por cuadro, no en cada evento de scroll.
+    let spyFrame = 0;
+    const schedule = () => {
+      if (spyFrame) return;
+      spyFrame = requestAnimationFrame(() => {
+        spyFrame = 0;
+        update();
+      });
+    };
+
     update();
-    window.addEventListener("scroll", update, { passive: true });
-    window.addEventListener("resize", update);
+    window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
     return () => {
-      window.removeEventListener("scroll", update);
-      window.removeEventListener("resize", update);
+      if (spyFrame) cancelAnimationFrame(spyFrame);
+      window.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
     };
   }, [enableCatalogFallback, sectionKey]);
 
@@ -598,7 +605,7 @@ export function StoreProductsClient({
       <div
         ref={heroPanelRef}
         data-store-hero-panel
-        className="sticky z-30 pb-12 transition-[top] duration-300 ease-in-out motion-reduce:transition-none"
+        className="sticky z-30 pb-12"
         style={{ top: `var(${HEADER_VAR}, ${DEFAULT_HEADER_PX}px)` }}
       >
         {children}

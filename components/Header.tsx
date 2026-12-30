@@ -140,7 +140,7 @@ export function Header() {
   return (
     <header
       ref={headerRef}
-      className={`sticky top-0 z-50 w-full border-b border-gray-100 bg-white/95 px-3 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] backdrop-blur-xl transition-transform duration-300 ease-in-out motion-reduce:transition-none ${
+      className={`sticky top-0 z-50 w-full border-b border-gray-100 bg-white px-3 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] transition-transform duration-300 ease-in-out motion-reduce:transition-none ${
         showMobileLocation ? "block" : "hidden lg:block"
       } ${isVisible ? "translate-y-0" : "-translate-y-full"}`}
     >

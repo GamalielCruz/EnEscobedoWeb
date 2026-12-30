@@ -20,10 +20,10 @@ export function StoreHomeDock({ isStuck = false }: { isStuck?: boolean }) {
         aria-label="Ir al inicio"
         title="Ir al inicio"
         className={cn(
-          "pointer-events-auto flex h-12 w-12 items-center justify-center border-b border-r text-[#09193B] transition-[background-color,border-color,backdrop-filter] duration-300 ease-in-out motion-reduce:transition-none",
+          "pointer-events-auto flex h-12 w-12 items-center justify-center border-b border-r text-[#09193B] transition-[background-color,border-color] duration-300 ease-in-out motion-reduce:transition-none",
           isStuck
-            ? "border-transparent bg-transparent backdrop-blur-none"
-            : "border-white/50 bg-white/45 backdrop-blur-md hover:bg-white/65"
+            ? "border-transparent bg-transparent"
+            : "border-white/50 bg-white/90 hover:bg-white"
         )}
       >
         <House className="h-5 w-5" aria-hidden="true" />
