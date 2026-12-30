@@ -18,6 +18,7 @@ import { getProductsByStore } from "@/sanity/lib/products/getProductsByStore";
 import { getStoreById } from "@/sanity/lib/products/getStoreById";
 import { orderProducts } from "@/lib/product-order";
 import ShareButton from "../../product/ShareButton";
+import type { StoreMessageLine } from "@/components/StoreMessageTicker";
 import { StoreProductsClient } from "./StoreProductsClient";
 
 export async function generateMetadata({
@@ -143,6 +144,25 @@ export default async function StorePage({
   });
 
   const isSuper = id === "abarrotes-pilot";
+  const infoLines: StoreMessageLine[] = [];
+  if (timing.label) {
+    infoLines.push({
+      id: "timing",
+      kind: "meta",
+      text: `Entrega estimada: ${timing.label}`,
+    });
+  }
+  if (timing.highDemandMode) {
+    infoLines.push({
+      id: "high-demand",
+      kind: "high-demand",
+      text: "Alta demanda · Los pedidos pueden tardar más.",
+    });
+  }
+  const city = store.address?.city ? sanitizeText(store.address.city) : "";
+  if (city) {
+    infoLines.push({ id: "city", kind: "city", text: city });
+  }
   const coverImageUrl = store.coverImage
     ? urlFor(store.coverImage)
         .width(1200)
@@ -153,9 +173,18 @@ export default async function StorePage({
   return (
     <div className="min-h-screen bg-white">
       <div className="mx-auto max-w-7xl">
+        <StoreProductsClient
+          storeId={id}
+          products={products}
+          categories={orderProducts(Array.from(categoriesMap.values()), categoryOrder)}
+          categoryProductOrders={categoryProductOrders}
+          highlightedProductSlug={highlightedProductSlug}
+          coverImageUrl={coverImageUrl}
+          coverIsSuper={isSuper}
+        >
         {isSuper ? (
           /* ── Portada estilo súper (fondo rojo) ── */
-          <section data-store-cover className="relative overflow-hidden bg-[#c0392b]">
+          <section data-store-cover className="relative z-20 overflow-hidden bg-[#c0392b] transition-[top] duration-300 ease-in-out motion-reduce:transition-none">
             {store.coverImage ? (
               <Image
                 src={urlFor(store.coverImage).width(1200).height(500).url()}
@@ -165,7 +194,7 @@ export default async function StorePage({
                 priority
               />
             ) : null}
-            <div className="relative px-4 pt-6 pb-5">
+            <div data-store-cover-content className="relative px-4 pt-6 pb-5">
               <div className="mb-4 flex items-center justify-end">
                 <ShareButton
                   url={storeUrl}
@@ -237,7 +266,7 @@ export default async function StorePage({
         ) : (
           /* ── Portada original para restaurantes ── */
           <>
-            <section data-store-cover className="relative h-48 w-full overflow-hidden bg-gradient-to-br from-gray-100 to-gray-200 md:h-64">
+            <section data-store-cover className="relative z-20 h-48 w-full overflow-hidden bg-gradient-to-br from-gray-100 to-gray-200 transition-[top] duration-300 ease-in-out motion-reduce:transition-none md:h-64">
               {store.coverImage ? (
                 <Image
                   src={urlFor(store.coverImage).width(1200).height(400).url()}
@@ -248,7 +277,7 @@ export default async function StorePage({
                 />
               ) : null}
               <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-black/20 to-transparent" />
-              <div className="absolute inset-0 flex items-center justify-center">
+              <div data-store-cover-content className="absolute inset-0 flex items-center justify-center">
                 <div className="text-center">
                   <div className="mx-auto mb-4 flex h-20 w-20 items-center justify-center overflow-hidden rounded-full bg-white shadow-lg md:h-24 md:w-24">
                     {store.image ? (
@@ -277,35 +306,22 @@ export default async function StorePage({
               </div>
             </section>
 
-            <section className="relative border-b border-gray-200 bg-white">
-              <div className="py-4 pl-4 pr-16">
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+            <section data-store-info className="relative z-40 border-b border-gray-200 bg-white">
+              <div data-store-info-content className="flex items-center justify-between gap-3 px-3 py-2">
+                <div className="min-w-0 flex-1">
                   <FulfillmentTimingPicker
                     storeId={id}
                     type={store.serviceTypes?.delivery === false ? "pickup" : "delivery"}
-                    variant="store-status"
+                    variant="store-ticker"
+                    extraTickerLines={infoLines}
                   />
-                  <div className="flex items-center gap-1 text-gray-600">
-                    {timing.label ? <span>Entrega estimada: {timing.label}</span> : null}
-                  </div>
                 </div>
-                {timing.highDemandMode ? (
-                  <p className="mt-2 text-xs font-medium text-amber-700">
-                    Alta demanda · Los pedidos pueden tardar más.
-                  </p>
-                ) : null}
-                {store.address?.city ? (
-                  <p className="mt-2 text-xs font-medium text-black">
-                    {sanitizeText(store.address.city)}
-                  </p>
-                ) : null}
-              </div>
-              <div className="absolute right-4 top-3">
                 <ShareButton
                   url={storeUrl}
                   title={storeName}
                   text={`Consulta el menú y pide en ${storeName}.`}
                   variant="icon"
+                  size="compact"
                   align="right"
                 />
               </div>
@@ -313,15 +329,7 @@ export default async function StorePage({
           </>
         )}
 
-        <StoreProductsClient
-          storeId={id}
-          products={products}
-           categories={orderProducts(Array.from(categoriesMap.values()), categoryOrder)}
-          categoryProductOrders={categoryProductOrders}
-          highlightedProductSlug={highlightedProductSlug}
-          coverImageUrl={coverImageUrl}
-          coverIsSuper={isSuper}
-        />
+        </StoreProductsClient>
       </div>
     </div>
   );

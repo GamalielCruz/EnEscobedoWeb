@@ -11,6 +11,7 @@ import {
   getPrimaryProductCategoryName,
   getRetailProductImageUrl,
 } from "@/lib/retail-product-images";
+import { getMenuProductImageUrl } from "@/lib/menu-product-images";
 import { buildStoreProductUrl, portableTextToPlainText, sanitizeText } from "@/lib/utils";
 import useBasketStore from "@/store/store";
 import AddToBasketWithCustomization from "./AddToBasketWithCustomization";
@@ -90,11 +91,16 @@ export default function ProductSidebar({
           categoryName: getPrimaryProductCategoryName(product.categories),
           imageSize: "landscape_4_3",
         })
-      : null;
+      : !hasSanityImage
+        ? getMenuProductImageUrl({
+            productName: product.name,
+            productSlug,
+          })
+        : null;
   const productImageSrc = hasSanityImage
     ? urlFor(product.image as NonNullable<Product["image"]>).width(900).height(675).url()
     : fallbackImageUrl;
-  const usesGeneratedImage = !hasSanityImage && Boolean(fallbackImageUrl);
+  const usesGeneratedImage = enableCatalogFallback && !hasSanityImage && Boolean(fallbackImageUrl);
 
   return createPortal(
     <div className="fixed inset-0 z-[9999]" role="dialog" aria-modal="true" aria-label={productName}>

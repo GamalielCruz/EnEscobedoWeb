@@ -9,6 +9,7 @@ type ShareButtonProps = {
   title: string;
   text?: string;
   variant?: "button" | "icon";
+  size?: "default" | "compact";
   align?: "left" | "right";
 };
 
@@ -17,6 +18,7 @@ export default function ShareButton({
   title,
   text,
   variant = "button",
+  size = "default",
   align = "left",
 }: ShareButtonProps) {
   const [showShareOptions, setShowShareOptions] = useState(false);
@@ -69,13 +71,15 @@ export default function ShareButton({
         className={cn(
           "inline-flex items-center justify-center gap-2 font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5bb800] focus-visible:ring-offset-2",
           variant === "icon"
-            ? "h-11 w-11 rounded-full border border-gray-200 bg-white text-gray-800 shadow-sm hover:bg-gray-50"
+            ? size === "compact"
+              ? "h-8 w-8 rounded-full border border-gray-200 bg-white text-gray-800 shadow-sm hover:bg-gray-50"
+              : "h-11 w-11 rounded-full border border-gray-200 bg-white text-gray-800 shadow-sm hover:bg-gray-50"
             : "h-11 rounded-xl border border-gray-200 bg-white px-4 text-sm text-gray-800 shadow-sm hover:border-gray-300 hover:bg-gray-50"
         )}
         aria-label="Compartir"
         aria-expanded={showShareOptions}
       >
-        <Share2 className="h-5 w-5" aria-hidden="true" />
+        <Share2 className={cn(variant === "icon" && size === "compact" ? "h-4 w-4" : "h-5 w-5")} aria-hidden="true" />
         {variant === "button" ? <span>Compartir</span> : null}
       </button>
 

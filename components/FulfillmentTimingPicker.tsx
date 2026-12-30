@@ -16,6 +16,10 @@ import type {
   FulfillmentSlot,
   StoreAvailability,
 } from "@/lib/fulfillment-schedule";
+import {
+  StoreMessageTicker,
+  type StoreMessageLine,
+} from "@/components/StoreMessageTicker";
 
 type Props = {
   storeId: string;
@@ -23,7 +27,8 @@ type Props = {
   address?: { latitude?: number; longitude?: number } | null;
   value?: FulfillmentSelection | null;
   onChange?: (selection: FulfillmentSelection | null) => void;
-  variant?: "checkout" | "store-status";
+  variant?: "checkout" | "store-status" | "store-ticker";
+  extraTickerLines?: StoreMessageLine[];
 };
 
 function storageKey(storeId: string, type: string) {
@@ -66,6 +71,7 @@ export function FulfillmentTimingPicker({
   value,
   onChange,
   variant = "checkout",
+  extraTickerLines = [],
 }: Props) {
   const [availability, setAvailability] = React.useState<StoreAvailability | null>(null);
   const [loading, setLoading] = React.useState(true);
@@ -243,28 +249,55 @@ export function FulfillmentTimingPicker({
     </Dialog>
   );
 
-  if (variant === "store-status") {
-    if (
-      loading ||
-      !availability ||
-      (availability.isStoreOpen && availability.asapAvailable)
-    ) return null;
-    const canSchedule = availability?.schedulingAvailable;
-    const noDeliveryDrivers =
-      type === "delivery" &&
-      availability.status === "no_delivery_drivers";
-    const statusLabel = noDeliveryDrivers
+  const unavailable =
+    !loading &&
+    availability !== null &&
+    !(availability.isStoreOpen && availability.asapAvailable);
+  const canSchedule = availability?.schedulingAvailable;
+  const statusLabel =
+    type === "delivery" && availability?.status === "no_delivery_drivers"
       ? "Sin repartidores disponibles"
-      : type === "delivery" && availability.isStoreOpen && availability.status === "closed_scheduling_available"
+      : type === "delivery" &&
+          availability?.isStoreOpen &&
+          availability.status === "closed_scheduling_available"
         ? "Fuera de horario de reparto"
         : "Cerrado";
+
+  if (variant === "store-ticker") {
+    const lines: StoreMessageLine[] = [];
+    // Mientras carga el horario no se muestra la ciudad sola para evitar un
+    // parpadeo antes de que aparezca el estado de entrega.
+    if (!loading) {
+      if (unavailable) {
+        lines.push({ id: "status", kind: "status", text: statusLabel });
+        if (canSchedule) {
+          lines.push({
+            id: "schedule",
+            kind: "action",
+            text: "Programar pedido",
+            onClick: () => setOpen(true),
+          });
+        }
+      }
+      lines.push(...extraTickerLines);
+    }
     return (
       <>
-        <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
+        {lines.length > 0 ? <StoreMessageTicker lines={lines} /> : <div className="min-h-8" />}
+        {modal}
+      </>
+    );
+  }
+
+  if (variant === "store-status") {
+    if (!unavailable) return null;
+    return (
+      <>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-medium">
           <span className="h-2 w-2 rounded-full bg-red-500" />
           <span>{statusLabel}</span>
           {canSchedule ? (
-            <>
+            <span className="inline-flex items-center gap-2">
               <span aria-hidden="true">·</span>
               <button
                 type="button"
@@ -273,7 +306,7 @@ export function FulfillmentTimingPicker({
               >
                 Programar pedido
               </button>
-            </>
+            </span>
           ) : null}
         </div>
         {modal}

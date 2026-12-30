@@ -67,6 +67,14 @@ export function Header() {
       const currentScrollY = window.scrollY;
       const previousScrollY = lastScrollYRef.current;
 
+      // En la tienda el encabezado queda fijo: la portada, la franja y la
+      // barra de filtros se contraen debajo de él como un solo bloque.
+      if (document.querySelector("[data-store-hero-panel]")) {
+        setIsVisible(true);
+        lastScrollYRef.current = currentScrollY;
+        return;
+      }
+
       if (currentScrollY > previousScrollY && currentScrollY > 100) {
         setIsVisible(false);
       } else if (currentScrollY < previousScrollY) {
