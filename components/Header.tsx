@@ -19,6 +19,21 @@ import { AddressPicker } from "@/components/AddressPicker";
 
 type OwnedStore = { _id: string; name: string; storeId?: string };
 
+// The header stays visible near the top of the page. Past that point it hides
+// while scrolling down and shows again while scrolling up.
+const HEADER_REVEAL_Y = 100;
+// Minimum movement in one direction before toggling, so small reversals
+// (finger tremor, momentum, iOS rubber-banding) do not flicker the header.
+const HEADER_DIRECTION_THRESHOLD = 8;
+
+function getClampedScrollY() {
+  const raw = window.scrollY;
+  if (raw <= 0) return 0;
+  // Ignore iOS rubber-band overscroll past the end of the document.
+  const max = document.documentElement.scrollHeight - window.innerHeight;
+  return max > 0 && raw > max ? max : raw;
+}
+
 export function Header() {
   const { user, isLoaded } = useUser();
   const pathname = usePathname();
@@ -27,7 +42,10 @@ export function Header() {
   const isHydrated = useHydration();
   const [ownedStores, setOwnedStores] = useState<OwnedStore[]>([]);
   const [isVisible, setIsVisible] = useState(true);
+  const visibleRef = useRef(true);
   const lastScrollYRef = useRef(0);
+  const scrollDeltaRef = useRef(0);
+  const rafRef = useRef<number | null>(null);
   const headerRef = useRef<HTMLElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const itemCount = useBasketStore((state) =>
@@ -67,36 +85,89 @@ export function Header() {
     // barra de filtros se contraen debajo de él como un solo bloque. Se
     // revisa una vez por ruta, no en cada evento de scroll.
     const isStorePage = Boolean(document.querySelector("[data-store-hero-panel]"));
-    const handleScroll = () => {
-      const currentScrollY = window.scrollY;
-      const previousScrollY = lastScrollYRef.current;
+    if (isStorePage) {
+      visibleRef.current = true;
+      setIsVisible(true);
+      lastScrollYRef.current = 0;
+      scrollDeltaRef.current = 0;
+      return;
+    }
 
-      if (isStorePage) {
-        setIsVisible(true);
-        lastScrollYRef.current = currentScrollY;
+    const applyVisibility = (next: boolean) => {
+      if (visibleRef.current === next) return;
+      visibleRef.current = next;
+      setIsVisible(next);
+    };
+
+    lastScrollYRef.current = getClampedScrollY();
+    scrollDeltaRef.current = 0;
+    if (lastScrollYRef.current <= HEADER_REVEAL_Y) applyVisibility(true);
+
+    const update = () => {
+      rafRef.current = null;
+
+      // El panel de producto bloquea el body con position: fixed, lo que
+      // reinicia window.scrollY a 0. Ignora esos eventos para conservar el
+      // estado que corresponde a la posición real al cerrarlo.
+      if (document.body.style.position === "fixed") return;
+
+      const currentScrollY = getClampedScrollY();
+      const delta = currentScrollY - lastScrollYRef.current;
+      lastScrollYRef.current = currentScrollY;
+
+      if (delta === 0) return;
+
+      if (currentScrollY <= HEADER_REVEAL_Y) {
+        scrollDeltaRef.current = 0;
+        applyVisibility(true);
         return;
       }
 
-      if (currentScrollY > previousScrollY && currentScrollY > 100) {
-        setIsVisible(false);
-      } else if (currentScrollY < previousScrollY) {
-        setIsVisible(true);
+      // Acumula el movimiento en una dirección y lo reinicia al invertirse,
+      // para que solo el scroll deliberado lo oculte o lo muestre.
+      if (delta > 0) {
+        scrollDeltaRef.current =
+          scrollDeltaRef.current > 0 ? scrollDeltaRef.current + delta : delta;
+        if (scrollDeltaRef.current >= HEADER_DIRECTION_THRESHOLD) {
+          scrollDeltaRef.current = 0;
+          applyVisibility(false);
+        }
+      } else {
+        scrollDeltaRef.current =
+          scrollDeltaRef.current < 0 ? scrollDeltaRef.current + delta : delta;
+        if (scrollDeltaRef.current <= -HEADER_DIRECTION_THRESHOLD) {
+          scrollDeltaRef.current = 0;
+          applyVisibility(true);
+        }
       }
+    };
 
-      lastScrollYRef.current = currentScrollY;
+    // Un solo listener pasivo mientras vive el componente; el trabajo se
+    // agrupa a una actualización por cuadro y el estado solo cambia cuando el
+    // encabezado realmente debe ocultarse o mostrarse.
+    const handleScroll = () => {
+      if (rafRef.current === null) {
+        rafRef.current = requestAnimationFrame(update);
+      }
     };
 
     window.addEventListener("scroll", handleScroll, { passive: true });
 
     return () => {
       window.removeEventListener("scroll", handleScroll);
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
     };
   }, [pathname]);
 
   // Al cambiar de ruta la nueva página debe empezar con el header visible.
   useEffect(() => {
+    visibleRef.current = true;
     setIsVisible(true);
     lastScrollYRef.current = 0;
+    scrollDeltaRef.current = 0;
   }, [pathname]);
 
   // El encabezado publica su alto real (incluida la safe area) para que lo que

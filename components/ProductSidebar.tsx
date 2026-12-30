@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Image from "next/image";
 import { PortableText } from "next-sanity";
@@ -35,40 +35,80 @@ export default function ProductSidebar({
   const [isVisible, setIsVisible] = useState(false);
   const [mounted, setMounted] = useState(false);
   const { getItemCount } = useBasketStore();
+  const onCloseRef = useRef(onClose);
+  const scrollLockIdRef = useRef(0);
 
   useEffect(() => setMounted(true), []);
 
   useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  // Body scroll lock. It depends only on isOpen, so a new onClose identity
+  // cannot unlock/relock the page and lose the stored scroll position.
+  useEffect(() => {
     if (!isOpen) return;
 
     setIsVisible(true);
-    const scrollY = window.scrollY;
-    document.body.style.overflow = "hidden";
-    document.body.style.position = "fixed";
-    document.body.style.top = `-${scrollY}px`;
-    document.body.style.left = "0";
-    document.body.style.right = "0";
-    document.body.style.width = "100%";
+    const scrollY = Math.max(0, window.scrollY);
+    const body = document.body;
+    const previousStyles = {
+      overflow: body.style.overflow,
+      position: body.style.position,
+      top: body.style.top,
+      left: body.style.left,
+      right: body.style.right,
+      width: body.style.width,
+    };
+
+    body.style.overflow = "hidden";
+    body.style.position = "fixed";
+    body.style.top = `-${scrollY}px`;
+    body.style.left = "0";
+    body.style.right = "0";
+    body.style.width = "100%";
+
+    const lockId = ++scrollLockIdRef.current;
+
+    return () => {
+      body.style.overflow = previousStyles.overflow;
+      body.style.position = previousStyles.position;
+      body.style.top = previousStyles.top;
+      body.style.left = previousStyles.left;
+      body.style.right = previousStyles.right;
+      body.style.width = previousStyles.width;
+
+      // Reflow before restoring scroll so the document has its full height
+      // again; Safari iOS may otherwise clamp scrollTo to 0 and jump to top.
+      void body.offsetHeight;
+      window.scrollTo(0, scrollY);
+
+      // Verify on the next frame in case the scroll was applied before the
+      // browser released the fixed body.
+      requestAnimationFrame(() => {
+        if (
+          scrollLockIdRef.current === lockId &&
+          Math.abs(window.scrollY - scrollY) > 1
+        ) {
+          window.scrollTo(0, scrollY);
+        }
+      });
+    };
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setIsVisible(false);
-        setTimeout(onClose, 250);
+        setTimeout(() => onCloseRef.current(), 250);
       }
     };
     window.addEventListener("keydown", handleKeyDown);
 
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-      document.body.style.overflow = "";
-      document.body.style.position = "";
-      document.body.style.top = "";
-      document.body.style.left = "";
-      document.body.style.right = "";
-      document.body.style.width = "";
-      window.scrollTo(0, scrollY);
-    };
-  }, [isOpen, onClose]);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isOpen]);
 
   const handleClose = () => {
     setIsVisible(false);
