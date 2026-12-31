@@ -2,7 +2,7 @@
 
 import type { Metadata } from "@/actions/createCheckoutSession";
 import Loader from "@/components/Loader";
-import { imageUrl } from "@/lib/imageUrl";
+import { getCartProductImageUrl } from "@/lib/cart-product-image";
 import Image from "next/image";
 import Link from "next/link";
 import useBasketStore from "@/store/store";
@@ -1491,27 +1491,34 @@ function BasketPage() {
                         }`}
                       >
                         {item === 1 ? (
-                          groupedItems.map((article, index) => (
-                            <div
-                              key={`${article.product._id}-${index}`}
-                              className="relative h-9 w-9 shrink-0 overflow-hidden bg-gray-100"
-                              title={article.product.name ?? "Artículo"}
-                            >
-                              {article.product.image && (
-                                <Image
-                                  src={imageUrl(article.product.image).url()}
-                                  alt={article.product.name ?? "Artículo"}
-                                  width={36}
-                                  height={36}
-                                  className="h-full w-full object-cover"
-                                />
-                              )}
-                              <span className="absolute inset-0 bg-black/45" />
-                              <span className="absolute inset-0 flex items-center justify-center text-[11px] font-black text-white">
-                                {article.quantity}
-                              </span>
-                            </div>
-                          ))
+                          groupedItems.map((article, index) => {
+                            const image = getCartProductImageUrl(article.product, {
+                              width: 72,
+                              height: 72,
+                            });
+                            return (
+                              <div
+                                key={`${article.product._id}-${index}`}
+                                className="relative h-9 w-9 shrink-0 overflow-hidden bg-gray-100"
+                                title={article.product.name ?? "Artículo"}
+                              >
+                                {image && (
+                                  <Image
+                                    src={image.src}
+                                    alt={article.product.name ?? "Artículo"}
+                                    width={36}
+                                    height={36}
+                                    unoptimized={image.unoptimized}
+                                    className="h-full w-full object-cover"
+                                  />
+                                )}
+                                <span className="absolute inset-0 bg-black/45" />
+                                <span className="absolute inset-0 flex items-center justify-center text-[11px] font-black text-white">
+                                  {article.quantity}
+                                </span>
+                              </div>
+                            );
+                          })
                         ) : (
                           <span className="max-w-[26vw] truncate text-[11px] font-bold text-[#09193B]">
                             {serviceType === "delivery"
@@ -1536,22 +1543,28 @@ function BasketPage() {
               ref={cartListRef}
               className={`space-y-3 lg:pb-0 ${needsCartBarSpace ? "pb-60" : "pb-0"}`}
             >
-              {groupedItems.map((item, index) => (
+              {groupedItems.map((item, index) => {
+                const image = getCartProductImageUrl(item.product, {
+                  width: 192,
+                  height: 192,
+                });
+                return (
                 <div
                   key={`${item.product._id}-${index}`}
                   className="border-2 border-gray-200 bg-white p-4 transition-colors hover:border-gray-300"
                 >
                   <div className="flex gap-4">
                     <div
-                      className="h-20 w-20 flex-shrink-0 cursor-pointer md:h-24 md:w-24"
+                      className="h-20 w-20 flex-shrink-0 cursor-pointer overflow-hidden md:h-24 md:w-24"
                       onClick={() => openProductInStore(item.product)}
                     >
-                      {item.product.image && (
+                      {image && (
                         <Image
-                          src={imageUrl(item.product.image).url()}
+                          src={image.src}
                           alt={item.product.name ?? "Product image"}
                           width={96}
                           height={96}
+                          unoptimized={image.unoptimized}
                           className="h-full w-full object-cover"
                         />
                       )}
@@ -1611,7 +1624,8 @@ function BasketPage() {
                     </div>
                   </div>
                 </div>
-              ))}
+                );
+              })}
 
               {serviceConfigLoaded && !deliveryConfigured && !pickupSupported && (
                 <p className="border-2 border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-800">

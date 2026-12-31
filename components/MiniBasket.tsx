@@ -3,7 +3,7 @@
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import Image from "next/image";
-import { urlFor } from "@/sanity/lib/image";
+import { getCartProductImageUrl } from "@/lib/cart-product-image";
 import useBasketStore from "@/store/store";
 import { ShoppingCart, X } from "lucide-react";
 
@@ -31,26 +31,33 @@ export default function MiniBasket() {
             {/* Vista miniatura de productos */}
             <div className="flex items-center gap-3 flex-1">
               <div className="flex -space-x-2">
-                {items.slice(0, 3).map((item, index) => (
-                  <div
-                    key={`${item.product._id}-${index}`}
-                    className="relative w-8 h-8 rounded-full overflow-hidden border-2 border-white"
-                    style={{ zIndex: 3 - index }}
-                  >
-                    {item.product.image ? (
-                      <Image
-                        src={urlFor(item.product.image).width(32).height(32).url()}
-                        alt={item.product.name || "Producto"}
-                        fill
-                        className="object-cover"
-                      />
-                    ) : (
-                      <div className="w-full h-full bg-gray-200 flex items-center justify-center">
-                        <ShoppingCart className="w-4 h-4 text-gray-400" />
-                      </div>
-                    )}
-                  </div>
-                ))}
+                {items.slice(0, 3).map((item, index) => {
+                  const image = getCartProductImageUrl(item.product, {
+                    width: 64,
+                    height: 64,
+                  });
+                  return (
+                    <div
+                      key={`${item.product._id}-${index}`}
+                      className="relative w-8 h-8 rounded-full overflow-hidden border-2 border-white"
+                      style={{ zIndex: 3 - index }}
+                    >
+                      {image ? (
+                        <Image
+                          src={image.src}
+                          alt={item.product.name || "Producto"}
+                          fill
+                          unoptimized={image.unoptimized}
+                          className="object-cover"
+                        />
+                      ) : (
+                        <div className="w-full h-full bg-gray-200 flex items-center justify-center">
+                          <ShoppingCart className="w-4 h-4 text-gray-400" />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
                 {items.length > 3 && (
                   <div className="relative w-8 h-8 rounded-full bg-gray-100 border-2 border-white flex items-center justify-center">
                     <span className="text-xs font-semibold text-gray-600">
