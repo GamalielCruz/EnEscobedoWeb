@@ -28,10 +28,6 @@ export function CategoryFilter({
   const [hasInteracted, setHasInteracted] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const categoryRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-  // Solo se centra la categoría cuando el usuario la elige con un toque. Si
-  // la cambia el scroll vertical de la página no se mueve la barra en
-  // horizontal, para que las categorías conserven su posición.
-  const userSelectedRef = useRef("");
 
   // Use external state if provided, otherwise use internal state
   const selectedCategory =
@@ -39,12 +35,10 @@ export function CategoryFilter({
       ? externalSelectedCategory
       : internalSelectedCategory;
 
-  // Centra en la barra horizontal la categoría elegida con un toque.
+  // Mantiene visible la categoría activa: la centra en la barra horizontal
+  // cuando se elige con un toque y cuando la cambia el scroll vertical.
   useEffect(() => {
-    if (!selectedCategory || userSelectedRef.current !== selectedCategory) {
-      return;
-    }
-    userSelectedRef.current = "";
+    if (!selectedCategory) return;
     const container = scrollContainerRef.current;
     const element = categoryRefs.current[selectedCategory];
     if (!container || !element) return;
@@ -86,7 +80,6 @@ export function CategoryFilter({
   // El filtro ya no alterna: cada categoría se selecciona y navega a su
   // sección (antes un segundo toque volvía a "Todo").
   const handleCategorySelect = (categoryId: string) => {
-    userSelectedRef.current = categoryId;
     if (onCategoryChange) {
       // If callback is provided, use it (controlled component)
       onCategoryChange(categoryId);

@@ -236,10 +236,24 @@ export function StoreProductsClient({
     const update = () => {
       if (Date.now() < spyPausedUntil.current) return;
       const marker = window.innerHeight * 0.3;
+      const maxScroll = Math.max(
+        0,
+        document.documentElement.scrollHeight - window.innerHeight
+      );
+      const tops = nodes.map(
+        (node) => node.getBoundingClientRect().top + window.scrollY
+      );
+      const lastThreshold = Math.max(0, tops[tops.length - 1] - marker);
+      // Si la última sección no alcanza a llegar al marcador (por ejemplo,
+      // una primera categoría muy larga en una página corta), se reparten las
+      // secciones en el recorrido real de scroll para que el filtro avance
+      // por todas al bajar en vez de saltar solo al final.
+      const scale = lastThreshold > maxScroll ? maxScroll / lastThreshold : 1;
       let current = nodes[0].dataset.categorySection ?? null;
-      for (const node of nodes) {
-        if (node.getBoundingClientRect().top - marker > 0) break;
-        current = node.dataset.categorySection ?? current;
+      for (let i = 0; i < nodes.length; i++) {
+        const threshold = Math.max(0, tops[i] - marker) * scale;
+        if (window.scrollY + 0.5 < threshold) break;
+        current = nodes[i].dataset.categorySection ?? current;
       }
 
       // Al final de la página la última sección puede quedar por debajo del
