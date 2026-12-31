@@ -169,7 +169,7 @@ export function SuperCategoryFilter({
   };
 
   return (
-    <div className="relative -mx-4 px-4">
+    <div className="relative">
       <div
         ref={scrollContainerRef}
         className="scrollbar-hide overflow-x-auto pb-2"

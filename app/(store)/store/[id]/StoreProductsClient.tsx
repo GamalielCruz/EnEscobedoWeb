@@ -13,7 +13,6 @@ import MiniBasket from "@/components/MiniBasket";
 import { StoreHomeDock } from "@/components/StoreHomeDock";
 import { orderProducts } from "@/lib/product-order";
 import { getMenuProductImageUrl } from "@/lib/menu-product-images";
-import { cn } from "@/lib/utils";
 import {
   getPrimaryProductCategoryName,
   getRetailProductImageUrl,
@@ -99,18 +98,11 @@ export function StoreProductsClient({
   const [isPasillosOpen, setIsPasillosOpen] = useState(false);
   const [dismissedHighlightedSlug, setDismissedHighlightedSlug] = useState<string | null>(null);
   const [isFilterStuck, setIsFilterStuck] = useState(false);
-  // Espacio extra al final en tiendas con pocos productos: garantiza que la
-  // página alcance a hacer scroll hasta pegarla arriba y completar la
-  // transición de la portada, aunque después no haya más contenido.
-  const [extraBottom, setExtraBottom] = useState(0);
-  const extraBottomRef = useRef(0);
   const filterBarRef = useRef<HTMLDivElement>(null);
   const heroPanelRef = useRef<HTMLDivElement>(null);
   // Momento hasta el que el espía de scroll no debe reaccionar (mientras dura
   // el desplazamiento animado a una sección elegida con el filtro).
   const spyPausedUntil = useRef(0);
-  // Pausa para los topes mientras hay un desplazamiento programado.
-  const snapPauseUntil = useRef(0);
   const router = useRouter();
   const searchParams = useSearchParams();
   const pathname = usePathname();
@@ -162,235 +154,73 @@ export function StoreProductsClient({
 
   const sectionKey = sections.map((section) => section.id).join("|");
 
-  // Topes suaves por categoría: al terminar un scroll del usuario, si quedó
-  // cerca del inicio de una sección, se acomoda ahí. Solo busca en la
-  // dirección en la que iba, así un scroll ligero no regresa al tope anterior.
+  // La barra de categorías es sticky nativa: se pega arriba cuando la
+  // portada y la franja terminan de pasar. El botón de inicio cambia su
+  // aspecto cuando la barra llega a su base (48 px). Se mide una sola vez
+  // (y al cambiar el alto del contenido) sin leer layout en cada scroll.
   useEffect(() => {
-    if (enableCatalogFallback) return;
-    const nodes = Array.from(
-      document.querySelectorAll<HTMLElement>("[data-category-section]")
-    );
-    if (nodes.length === 0) return;
-    let lastY = window.scrollY;
-    let restY = window.scrollY;
-    let direction: 1 | -1 = 1;
-    let timer = 0;
-
-    const getStops = () => {
-      const headerHeight =
-        document.querySelector<HTMLElement>("main > header")?.offsetHeight ?? 0;
-      const barHeight = filterBarRef.current?.offsetHeight ?? 48;
-      return nodes.map((node) => {
-        const docTop = node.getBoundingClientRect().top + window.scrollY;
-        return Math.max(docTop - headerHeight - barHeight, 0);
-      });
-    };
-
-    const onScroll = () => {
-      const y = window.scrollY;
-      if (Math.abs(y - lastY) > 1) {
-        direction = y > lastY ? 1 : -1;
-        lastY = y;
-      }
-      if (timer) window.clearTimeout(timer);
-      if (Date.now() < snapPauseUntil.current) {
-        restY = y;
-        return;
-      }
-      timer = window.setTimeout(() => {
-        timer = 0;
-        if (Date.now() < snapPauseUntil.current) return;
-        const current = window.scrollY;
-        // Un scroll muy corto no se corrige: deja mover la página con calma.
-        const moved = Math.abs(current - restY);
-        restY = current;
-        if (moved < 40) return;
-        const maxScroll = Math.max(
-          document.documentElement.scrollHeight - window.innerHeight,
-          0
-        );
-        const threshold = Math.max(window.innerHeight * 0.25, 72);
-        let target: number | null = null;
-        let bestDistance = Infinity;
-        for (const stop of getStops()) {
-          const snapped = Math.min(stop, maxScroll);
-          // Solo se busca un tope hacia donde va el scroll; así un gesto
-          // ligero nunca regresa al tope anterior.
-          if (direction === 1 && snapped < current - 1) continue;
-          if (direction === -1 && snapped > current + 1) continue;
-          const distance = Math.abs(snapped - current);
-          if (distance < bestDistance) {
-            bestDistance = distance;
-            target = snapped;
-          }
-        }
-        if (target === null || bestDistance <= 1 || bestDistance > threshold) {
-          return;
-        }
-        snapPauseUntil.current = Date.now() + 800;
-        window.scrollTo({ top: target, behavior: "smooth" });
-      }, 140);
-    };
-
-    window.addEventListener("scroll", onScroll, { passive: true });
-    return () => {
-      if (timer) window.clearTimeout(timer);
-      window.removeEventListener("scroll", onScroll);
-    };
-  }, [enableCatalogFallback, sectionKey]);
-
-  // Portada, franja y barra de categorías forman un solo bloque sticky. El
-  // bloque se contrae visualmente desde su altura completa hasta la altura de
-  // la barra; la barra siempre queda pegada a su borde inferior y la portada
-  // termina detrás de ella. El alto de la página no cambia: solo se animan
-  // posición, recorte y opacidad para no recalcular el diseño en cada cuadro.
-  useEffect(() => {
-    const panel = heroPanelRef.current;
     const bar = filterBarRef.current;
-    if (!panel || !bar) return;
+    const panel = heroPanelRef.current;
+    if (!bar || !panel) return;
     let frame = 0;
-    let needsMeasure = true;
-    let measured = false;
-    let lastT = -1;
-    let lastStuck = false;
-    let cover: HTMLElement | null = null;
-    let info: HTMLElement | null = null;
-    let coverContent: HTMLElement | null = null;
-    let coverNatural = 0;
-    let infoNatural = 0;
-    let barHeight = 48;
-
-    panel.style.pointerEvents = "none";
-    bar.style.pointerEvents = "auto";
-
+    let stuckAt = Infinity;
+    let stuck = false;
     const measure = () => {
-      cover = panel.querySelector<HTMLElement>("[data-store-cover]");
-      info = panel.querySelector<HTMLElement>("[data-store-info]");
-      coverContent = panel.querySelector<HTMLElement>(
-        "[data-store-cover-content]"
+      const headerValue = parseFloat(
+        getComputedStyle(document.documentElement).getPropertyValue(HEADER_VAR)
       );
-      if (!cover) return false;
-      barHeight = bar.offsetHeight || 48;
-      panel.style.paddingBottom = barHeight === 48 ? "" : `${barHeight}px`;
-      coverNatural = cover.offsetHeight;
-      infoNatural = info?.offsetHeight ?? 0;
-      cover.style.pointerEvents = "none";
-      lastT = -1;
-      return coverNatural > 0;
+      const headerPx = Number.isFinite(headerValue) ? headerValue : DEFAULT_HEADER_PX;
+      const marginTop = parseFloat(getComputedStyle(bar).marginTop) || 0;
+      // La portada no es sticky: su posición en el documento no cambia con el
+      // scroll. La barra arranca en su borde inferior más su margen (negativo
+      // en el súper), aunque ya esté pegada; el offsetTop de la barra sticky
+      // sí incluye el desplazamiento y no sirve para medir.
+      let panelBottom = panel.offsetHeight;
+      let node: HTMLElement | null = panel;
+      while (node) {
+        panelBottom += node.offsetTop;
+        node = node.offsetParent as HTMLElement | null;
+      }
+      const barTop = panelBottom + marginTop;
+      // El dock ocupa 48 px justo debajo del encabezado: la barra lo alcanza
+      // cuando su borde superior llega a headerPx + 48.
+      stuckAt = barTop - headerPx - 48.5;
     };
-
-    const apply = (t: number) => {
-      if (!cover) return;
-      const travel = coverNatural + infoNatural;
-      const coverHeight = coverNatural + (barHeight - coverNatural) * t;
-      const coverCut = Math.max(coverNatural - coverHeight, 0);
-      const infoAvailable = Math.max(travel * (1 - t) - coverHeight, 0);
-      const infoCut = Math.max(infoNatural - infoAvailable, 0);
-
-      // La portada se recorta desde abajo y su contenido sube la mitad del
-      // recorte para seguir centrado, igual que si se redujera su altura.
-      cover.style.clipPath =
-        t === 0 ? "" : `inset(0px 0px ${coverCut.toFixed(2)}px 0px)`;
-      if (coverContent) {
-        coverContent.style.transform =
-          t === 0
-            ? ""
-            : `translate3d(0, ${(-coverCut / 2).toFixed(2)}px, 0)`;
-      }
-
-      // La franja sube lo que se recortó la portada y se recorta por abajo.
-      if (info) {
-        info.style.transform =
-          t === 0 ? "" : `translate3d(0, ${(-coverCut).toFixed(2)}px, 0)`;
-        info.style.clipPath =
-          t === 0 ? "" : `inset(0px 0px ${infoCut.toFixed(2)}px 0px)`;
-      }
-
-      // La barra acompaña el borde inferior visual del bloque.
-      bar.style.transform =
-        t === 0 ? "" : `translate3d(0, ${(-travel * t).toFixed(2)}px, 0)`;
-
-      // Un solo desvanecido para el contenido de la portada y la franja.
-      const fade = Math.min(t / 0.4, 1);
-      const visibility = 1 - fade * fade * (3 - 2 * fade);
-      if (coverContent) {
-        coverContent.style.opacity = `${visibility}`;
-        coverContent.style.pointerEvents = visibility > 0.5 ? "auto" : "none";
-      }
-      if (info) {
-        info.style.opacity = `${visibility}`;
-        info.style.pointerEvents = visibility > 0.5 ? "auto" : "none";
-      }
-
-      // El botón de inicio se integra a la barra cuando la barra ya está a la
-      // altura de la base del botón (48 px debajo del encabezado).
-      const threshold = travel > 0 ? 1 - 48.5 / travel : 1;
-      const stuck = t >= Math.min(Math.max(threshold, 0), 1);
-      if (stuck !== lastStuck) {
-        lastStuck = stuck;
-        setIsFilterStuck(stuck);
-      }
-    };
-
-    const check = () => {
+    const update = () => {
       frame = 0;
-      if (needsMeasure || !measured) {
-        if (!measure()) return;
-        needsMeasure = false;
-        measured = true;
-
-        const travel = Math.max(coverNatural + infoNatural, 1);
-        // En tiendas cortas hace falta scroll suficiente para completar la
-        // contracción aunque se acabe la lista de productos. Solo se mide al
-        // cargar o cambiar el contenido, no en cada cuadro de scroll.
-        const baseMaxScroll =
-          document.documentElement.scrollHeight -
-          window.innerHeight -
-          extraBottomRef.current;
-        const shortfall = Math.max(Math.round(travel - baseMaxScroll), 0);
-        if (shortfall !== extraBottomRef.current) {
-          extraBottomRef.current = shortfall;
-          setExtraBottom(shortfall);
-        }
-      }
-      if (!cover) return;
-
-      const travel = Math.max(coverNatural + infoNatural, 1);
-      const t = Math.min(Math.max(window.scrollY / travel, 0), 1);
-      if (Math.abs(t - lastT) < 0.0001) return;
-      lastT = t;
-      apply(t);
+      const next = window.scrollY >= stuckAt;
+      if (next === stuck) return;
+      stuck = next;
+      setIsFilterStuck(next);
     };
-
     const schedule = () => {
       if (frame) return;
-      frame = requestAnimationFrame(check);
+      frame = requestAnimationFrame(update);
     };
     const remeasure = () => {
-      needsMeasure = true;
+      measure();
       schedule();
     };
-
-    check();
+    measure();
+    update();
     window.addEventListener("scroll", schedule, { passive: true });
     window.addEventListener("resize", remeasure);
-    // El estado de entrega carga después del primer render y puede cambiar
-    // el alto de la franja. Solo se observan los contenidos interiores para
-    // recalcular el alto natural cuando de verdad cambian.
-    const contentObserver = new ResizeObserver(remeasure);
-    const infoContent = panel.querySelector<HTMLElement>(
-      "[data-store-info] [data-store-info-content]"
-    );
-    if (infoContent) contentObserver.observe(infoContent);
-    const coverContentEl = panel.querySelector<HTMLElement>(
-      "[data-store-cover-content]"
-    );
-    if (coverContentEl) contentObserver.observe(coverContentEl);
+    const observer = new ResizeObserver(remeasure);
+    observer.observe(panel);
+    observer.observe(bar);
+    // El encabezado publica su alto en HEADER_VAR; si cambia (hidratación,
+    // resize o mostrarse/ocultarse) hay que recalcular el umbral.
+    const headerObserver = new MutationObserver(remeasure);
+    headerObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["style"],
+    });
     return () => {
       if (frame) cancelAnimationFrame(frame);
       window.removeEventListener("scroll", schedule);
       window.removeEventListener("resize", remeasure);
-      contentObserver.disconnect();
+      observer.disconnect();
+      headerObserver.disconnect();
     };
   }, []);
 
@@ -456,14 +286,13 @@ export function StoreProductsClient({
       );
       if (!target) return;
       spyPausedUntil.current = Date.now() + 1200;
-      snapPauseUntil.current = Date.now() + 1500;
       setSelectedCategory(categoryId);
       // Descuenta el encabezado visible y la propia barra de categorías para
       // que el inicio de la sección quede justo debajo.
-      const headerHeight =
-        parseFloat(
-          getComputedStyle(document.documentElement).getPropertyValue(HEADER_VAR)
-        ) || DEFAULT_HEADER_PX;
+      const headerValue = parseFloat(
+        getComputedStyle(document.documentElement).getPropertyValue(HEADER_VAR)
+      );
+      const headerHeight = Number.isFinite(headerValue) ? headerValue : DEFAULT_HEADER_PX;
       const filterHeight =
         document.querySelector<HTMLElement>("[data-category-filter]")?.offsetHeight ?? 50;
       const top =
@@ -600,28 +429,28 @@ export function StoreProductsClient({
   return (
     <div className="pb-24">
       <StoreHomeDock isStuck={isFilterStuck} />
-      {/* Portada, franja y barra de filtro: un solo bloque sticky que se
-          contrae y deja la portada detrás de la barra. */}
+      {/* Portada y franja en el flujo normal: se desplazan con la página,
+          sin recortes ni animación por JavaScript. */}
+      <div ref={heroPanelRef} data-store-hero-panel>
+        {children}
+      </div>
+      {/* Barra de categorías sticky nativa. En el súper conserva su
+          superposición original sobre la parte baja de la portada: su alto es
+          fijo (129 px en móvil, 145 px desde sm) y solo sobresale 81/97 px de
+          los 48 px que ya reservaba el diseño. Se logra con margen negativo,
+          sin JavaScript ni animación. */}
       <div
-        ref={heroPanelRef}
-        data-store-hero-panel
-        className="sticky z-30 pb-12"
+        ref={filterBarRef}
+        data-category-filter
+        className={`sticky z-30 flex min-h-12 items-center border-b border-gray-200/60 bg-white/95 ${
+          enableCatalogFallback ? "-mt-[81px] sm:-mt-[97px]" : ""
+        }`}
         style={{ top: `var(${HEADER_VAR}, ${DEFAULT_HEADER_PX}px)` }}
       >
-        {children}
-        <div
-          ref={filterBarRef}
-          data-category-filter
-          className="pointer-events-auto absolute inset-x-0 bottom-0 z-30 flex min-h-12 items-center border-b border-gray-200/60 bg-white/95"
-        >
         <div className="flex w-full items-center">
-          <div
-            aria-hidden="true"
-            className={cn(
-              "shrink-0 overflow-hidden transition-[width] duration-300 ease-in-out motion-reduce:transition-none",
-              isFilterStuck ? "w-12" : "w-0"
-            )}
-          />
+          {/* Espacio fijo para el botón de inicio: las categorías conservan
+              siempre la misma posición horizontal. */}
+          <div aria-hidden="true" className="w-12 shrink-0" />
           <div className="min-w-0 flex-1">
             {enableCatalogFallback ? (
               <SuperCategoryFilter
@@ -638,10 +467,12 @@ export function StoreProductsClient({
             )}
           </div>
         </div>
-        </div>
       </div>
 
-      <div>
+      {/* En el catálogo el título puede pasar de una a dos líneas al cambiar
+          de categoría; sin anclaje de scroll la posición del usuario no se
+          ajusta sola al cambiar la altura del contenido. */}
+      <div className={enableCatalogFallback ? "[overflow-anchor:none]" : undefined}>
       {enableCatalogFallback ? (
         <>
           {/* Título de sección */}
@@ -704,11 +535,6 @@ export function StoreProductsClient({
           onClose={handleCloseSidebar}
         />
       )}
-
-      {/* Espacio para completar el scroll de la transición en tiendas cortas */}
-      {extraBottom > 0 ? (
-        <div aria-hidden="true" style={{ height: extraBottom }} />
-      ) : null}
 
       {/* MiniBasket persistente */}
       <MiniBasket />
