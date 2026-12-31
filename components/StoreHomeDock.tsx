@@ -12,7 +12,9 @@ import { cn } from "@/lib/utils";
 export function StoreHomeDock({ isStuck = false }: { isStuck?: boolean }) {
   return (
     <div
-      className="pointer-events-none fixed inset-x-0 top-0 z-40 mx-auto w-full max-w-7xl transition-[padding-top] duration-300 ease-in-out motion-reduce:transition-none"
+      // z-[45]: por encima de la portada (z-20), la barra de filtros (z-30) y
+      // la franja de información de la tienda (z-40); debajo del header (z-50).
+      className="pointer-events-none fixed inset-x-0 top-0 z-[45] mx-auto w-full max-w-7xl transition-[padding-top] duration-300 ease-in-out motion-reduce:transition-none"
       style={{ paddingTop: "var(--app-header-h, 0px)" }}
     >
       <Link
